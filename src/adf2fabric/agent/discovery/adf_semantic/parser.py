@@ -21,6 +21,7 @@ from typing import Any, Optional
 
 from adf2fabric.agent.discovery.repository.artifacts import _SECRET_KEY_HINTS
 from adf2fabric.project.discovery import (
+    AdfCdcTableMapping,
     AdfChangeDataCapture,
     AdfColumn,
     AdfArtifactKind,
@@ -644,42 +645,108 @@ def parse_trigger(data: dict, path: str) -> AdfTrigger:
 # --- change data capture ----------------------------------------------------
 
 
-def parse_change_data_capture(data: dict, path: str) -> AdfChangeDataCapture:
-    """Describe an ADF CDC resource: its linked services, tables and mode. Nothing is converted or invented."""
-    props = data.get("properties") if isinstance(data.get("properties"), dict) else {}
+def _ci(node: Any, key: str) -> Any:
+    """``node[key]`` ignoring case: the ADF REST API returns ``SourceConnectionsInfo``, ``Policy`` ...; templates use camelCase."""
+    if not isinstance(node, dict):
+        return None
+    if key in node:
+        return node[key]
+    low = key.lower()
+    return next((v for k, v in node.items() if isinstance(k, str) and k.lower() == low), None)
 
-    def side(key: str, entity_key: str) -> tuple[list[str], list[str]]:
-        services: list[str] = []
-        tables: list[str] = []
-        for info in props.get(key) or []:
-            if not isinstance(info, dict):
-                continue
-            conn = info.get("connection") if isinstance(info.get("connection"), dict) else {}
+
+def _dsl(node: Any, key: str) -> dict[str, Any]:
+    """A ``[{name, value}]`` property list (dslConnectorProperties / commonDslConnectorProperties) as a dict."""
+    out: dict[str, Any] = {}
+    for item in _ci(node, key) or []:
+        if isinstance(item, dict) and isinstance(item.get("name"), str):
+            out[item["name"]] = item.get("value")
+    return out
+
+
+def _flag(*values: Any) -> Optional[bool]:
+    """The first stated boolean (an entity's own setting before its connection's)."""
+    return next((v for v in values if isinstance(v, bool)), None)
+
+
+def parse_change_data_capture(data: dict, path: str) -> AdfChangeDataCapture:
+    """Describe an ADF CDC resource: its linked services, tables, table pairs and mode. Nothing is invented: what the resource
+    does not state stays None."""
+    props = _ci(data, "properties") if isinstance(_ci(data, "properties"), dict) else {}
+
+    def infos(key: str) -> list[dict]:
+        return [i for i in (_ci(props, key) or []) if isinstance(i, dict)]
+
+    def entities(info: dict, key: str) -> list[dict]:
+        return [e for e in (_ci(info, key) or []) if isinstance(e, dict) and isinstance(e.get("name"), str) and e["name"]]
+
+    def side(key: str, entity_key: str) -> tuple[list[str], list[str], list[str]]:
+        services: set[str] = set()
+        types: set[str] = set()
+        tables: set[str] = set()
+        for info in infos(key):
+            conn = _ci(info, "connection") if isinstance(_ci(info, "connection"), dict) else {}
             name = _ref_name(conn.get("linkedService"))
             if name:
-                services.append(name)
-            for ent in info.get(entity_key) or []:
-                if isinstance(ent, dict) and isinstance(ent.get("name"), str) and ent["name"]:
-                    tables.append(ent["name"])
-        return sorted(set(services)), sorted(set(tables))
+                services.add(name)
+            if isinstance(conn.get("linkedServiceType"), str):
+                types.add(conn["linkedServiceType"])
+            tables |= {e["name"] for e in entities(info, entity_key)}
+        return sorted(services), sorted(types), sorted(tables)
 
-    src_ls, src_tables = side("sourceConnectionsInfo", "sourceEntities")
-    tgt_ls, tgt_tables = side("targetConnectionsInfo", "targetEntities")
-    mappings = 0
-    for info in props.get("targetConnectionsInfo") or []:
-        if isinstance(info, dict):
-            mappings += len([m for m in (info.get("dataMapperMappings") or []) if isinstance(m, dict)])
-    policy = props.get("policy") if isinstance(props.get("policy"), dict) else {}
-    rec = policy.get("recurrence") if isinstance(policy.get("recurrence"), dict) else {}
+    src_ls, src_types, src_tables = side("sourceConnectionsInfo", "sourceEntities")
+    tgt_ls, tgt_types, tgt_tables = side("targetConnectionsInfo", "targetEntities")
+
+    sources: dict[str, dict] = {}  # entity name (lower) -> its properties
+    skip: Optional[bool] = None
+    for info in infos("sourceConnectionsInfo"):
+        common = _dsl(_ci(info, "connection"), "commonDslConnectorProperties")
+        skip = _flag(skip, common.get("skipInitialLoad"))
+        for e in entities(info, "sourceEntities"):
+            sources[e["name"].lower()] = _dsl(_ci(e, "properties"), "dslConnectorProperties")
+    mappings: list[AdfCdcTableMapping] = []
+    count = 0
+    for info in infos("targetConnectionsInfo"):
+        common = _dsl(_ci(info, "connection"), "commonDslConnectorProperties")
+        targets = {e["name"].lower(): _dsl(_ci(e, "properties"), "dslConnectorProperties") for e in entities(info, "targetEntities")}
+        for m in _ci(info, "dataMapperMappings") or []:
+            if not isinstance(m, dict):
+                continue
+            count += 1
+            s_name, t_name = m.get("sourceEntityName"), m.get("targetEntityName")
+            if not (isinstance(s_name, str) and isinstance(t_name, str)):
+                continue
+            s = sources.get(s_name.lower(), {})
+            t = targets.get(t_name.lower())
+            tp = t or {}
+            attr = _ci(m, "attributeMappingInfo")
+            cols = [a for a in (_ci(attr, "attributeMappings") or []) if isinstance(a, dict)]
+            keys = tp.get("keys")
+            mappings.append(AdfCdcTableMapping(
+                source=s_name, target=t_name,
+                source_schema=s.get("schemaName") if isinstance(s.get("schemaName"), str) else None,
+                source_table=s.get("tableName") if isinstance(s.get("tableName"), str) else None,
+                target_schema=tp.get("schemaName") if isinstance(tp.get("schemaName"), str) else None,
+                target_table=tp.get("tableName") if isinstance(tp.get("tableName"), str) else None,
+                native_cdc=_flag(s.get("enableNativeCdc")), net_changes=_flag(s.get("netChanges")),
+                keys=[k for k in keys if isinstance(k, str)] if isinstance(keys, list) else [],
+                insert=_flag(tp.get("insertable"), common.get("insertable")),
+                update=_flag(tp.get("updateable"), common.get("updateable")),
+                upsert=_flag(tp.get("upsertable"), common.get("upsertable")),
+                delete=_flag(tp.get("deletable"), common.get("deletable")),
+                column_mappings=len(cols), target_found=t is not None))
+    policy = _ci(props, "policy") if isinstance(_ci(props, "policy"), dict) else {}
+    rec = _ci(policy, "recurrence") if isinstance(_ci(policy, "recurrence"), dict) else {}
     interval = rec.get("interval")
+    status = _ci(props, "status")
     return AdfChangeDataCapture(
         name=str(data.get("name") or ""), path=path,
-        status=props.get("status") if isinstance(props.get("status"), str) else None,
+        status=status if isinstance(status, str) else None,
         mode=policy.get("mode") if isinstance(policy.get("mode"), str) else None,
         frequency=rec.get("frequency") if isinstance(rec.get("frequency"), str) else None,
-        interval=interval if isinstance(interval, int) else None,
-        source_linked_services=src_ls, target_linked_services=tgt_ls,
-        source_tables=src_tables, target_tables=tgt_tables, mapping_count=mappings)
+        interval=interval if isinstance(interval, int) and not isinstance(interval, bool) else None,
+        source_linked_services=src_ls, target_linked_services=tgt_ls, source_types=src_types, target_types=tgt_types,
+        source_tables=src_tables, target_tables=tgt_tables, mapping_count=count, skip_initial_load=skip, mappings=mappings)
 
 
 # --- factory ----------------------------------------------------------------

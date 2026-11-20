@@ -209,6 +209,24 @@ class TriggerNote(_Strict):
     details: list[str] = Field(default_factory=list)  # what to recreate by hand: event settings, parameter values
 
 
+class CopyJobNote(_Strict):
+    """An ADF change data capture resource and the Fabric Copy job (CDC mode) made from it (agent/conversion/cdc.py)."""
+
+    cdc: str
+    status: str  # generated | generated_with_differences | manual
+    copy_job: str
+    source_linked_service: Optional[str] = None
+    target_linked_service: Optional[str] = None
+    tables: list[str] = Field(default_factory=list)
+    differences: list[str] = Field(default_factory=list)
+    reasons: list[str] = Field(default_factory=list)
+    notes: list[str] = Field(default_factory=list)
+    steps: list[str] = Field(default_factory=list)
+    schedule_minutes: Optional[int] = None
+    schedule: Optional[dict[str, Any]] = None  # Create Item Schedule body (jobType CopyJob), created disabled
+    file: Optional[str] = None  # copyjob-content.json, relative to conversion/ (generated only)
+
+
 class ConnectorCoverage(_Strict):
     """How far the tool goes for one linked service's connector type."""
 
@@ -334,5 +352,6 @@ class ProjectConversion(_Strict):
     preflight: list[PreflightFinding] = Field(default_factory=list)  # source problems conversion cannot fix
     connector_coverage: list[ConnectorCoverage] = Field(default_factory=list)  # per linked service, see connectors.coverage
     compute_plan: Optional[ComputePlan] = None  # external Spark compute in use and the Fabric compute that would replace it
+    copy_jobs: list[CopyJobNote] = Field(default_factory=list)  # ADF CDC resources -> Fabric Copy jobs
     detail: str = ""
     provenance: dict[str, str] = Field(default_factory=dict)

@@ -175,10 +175,34 @@ start time is in the past; the notes say so. Trigger parameters are not carried;
 ## ADF change data capture
 
 An ADF CDC resource (`Microsoft.DataFactory/factories/adfcdcs`) is retrieved by Azure intake (best effort: a factory without
-the feature is fine; a real error is reported), described by semantic discovery and listed in the report's compatibility
-section with its source, target and tables. Fabric has no CDC artifact: Microsoft's comparison says incremental data
-movement moves to **Copy jobs**, which the converter does not generate. Azure Synapse Link is replaced by Fabric Mirroring
-per Microsoft, but it is not part of any ADF export, so it cannot be detected (see the playbook).
+the feature is fine; a real error is reported) and described by semantic discovery: every table pair with its keys, its
+insert / update / upsert / delete settings (the target entity's own setting before its connection's), native CDC, net changes,
+skip initial load and the batch interval. Keys are read whatever their case: the REST API returns `SourceConnectionsInfo`,
+`Policy`; templates use camelCase.
+
+Fabric has no CDC artifact: Microsoft's comparison says incremental data movement moves to **Copy jobs**. The converter
+(`agent/conversion/cdc.py`) writes one Copy job per CDC resource in Microsoft's documented CDC shape
+([Copy job definition](https://learn.microsoft.com/en-us/rest/api/fabric/articles/item-management/definitions/copyjob-definition),
+example 3): `jobMode` CDC, `readMethod` SnapshotPlusIncremental, `writeBehavior` Upsert on the same key columns,
+`tableOption` autoCreate, no data truncation. Files: `conversion/copy-jobs/<name>.json` (plan, differences, steps, schedule) and
+`conversion/copy-jobs/<name>.CopyJob/copyjob-content.json`. The connection is `<connection:LS>` until bound; the database is the one
+the linked service states outright, otherwise `<database:LS>` (bind it as `ItemToId` `database:<LS>`).
+
+| ADF CDC | Fabric Copy job | Status |
+|---|---|---|
+| native CDC, Azure SQL Database -> Azure SQL Database, keys, upsert + delete | the same tables, merge by the same keys | generated |
+| Microbatch every N minutes / hours | Cron schedule every N minutes, jobType `CopyJob`, created **disabled** | generated |
+| skip initial load | the first run always copies a full snapshot (no switch); with the merge, existing rows are rewritten with the same values | difference |
+| net changes off | the Copy job reads net changes | difference |
+| target keeps deleted rows, insert only, no keys, column mappings, no native CDC, other stores, several connections | - | manual, with the reason |
+
+Live-verified 19 Nov 2026 (`projects/cdc-test/verification/execution-report.md`): the first run's snapshot equalled ADF's target,
+and a second run applied an insert, an update and a delete, equal row by row. The Copy job's job type (`CopyJob`) is not documented;
+it was read live. `deploy --copy-jobs` creates what is missing (never modifies an existing Copy job, whose CDC position would reset)
+and its disabled schedule (never duplicated). Cutover: stop the ADF CDC resource, then enable the schedule.
+
+Azure Synapse Link is replaced by Fabric Mirroring per Microsoft, but it is not part of any ADF export, so it cannot be detected
+(see the playbook).
 
 ## Deploying: child pipelines first
 

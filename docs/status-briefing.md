@@ -51,7 +51,7 @@ Fabric UI, deploy then used the library, and all eight Fabric values equal the A
 | Output check (`output-check`) | Built 2026-11-04; on the Report step since 2026-11-05 | For pipelines with no baseline; CSV/Parquet; the paths are given by hand |
 | Validation | Done, live | |
 | `git-commit` | Built | Never run against a Git-connected workspace (none exists) |
-| CDC | Detected | No Fabric Copy job generated |
+| CDC -> Copy job | Done, live 2026-11-19 | Generated for native CDC Azure SQL -> Azure SQL (merge by keys, disabled schedule); other stores and settings are manual with the reason |
 | UI | 9 steps | No screen for workloads, compute deploy, shortcuts, notebook deploy, git-commit (see [ui.md](ui.md)); diagnose and output-check are on the Report step |
 
 ## Open on the sample project

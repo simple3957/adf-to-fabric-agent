@@ -144,6 +144,18 @@
       "title": "Pass trigger information to pipeline",
       "page_updated": "2026-08-05",
       "read_on": "2026-11-19"
+    },
+    "fabric_copyjob_definition": {
+      "url": "https://learn.microsoft.com/en-us/rest/api/fabric/articles/item-management/definitions/copyjob-definition",
+      "title": "Copy job definition - Microsoft Fabric REST APIs",
+      "page_updated": "2026-02-19",
+      "read_on": "2026-11-19"
+    },
+    "fabric_copyjob_cdc_azure_sql": {
+      "url": "https://learn.microsoft.com/en-us/fabric/data-factory/cdc-copy-job-azure-sql-database",
+      "title": "Change data capture from Azure SQL Database using Copy job",
+      "page_updated": "2026-10-23",
+      "read_on": "2026-11-19"
     }
   },
   "strategies": {
@@ -3515,10 +3527,11 @@
         "changedatacapture"
       ],
       "status": "replaced",
-      "summary": "An ADF change data capture resource has no Fabric artifact: Microsoft's comparison says Fabric manages incremental data movement through Copy jobs instead of CDC artifacts. Its table mappings are not converted.",
+      "summary": "An ADF change data capture resource has no Fabric artifact: Microsoft's comparison says Fabric manages incremental data movement through Copy jobs instead of CDC artifacts. The converter generates a Copy job in CDC mode (merge by the same keys) for the documented case, native CDC from Azure SQL Database to Azure SQL Database; anything else is listed for a person with the reason.",
       "alternatives": [
-        "Create a Fabric Copy job with the same source and destination connections and the same tables, in the incremental mode that fits; recreate any column mappings there.",
-        "Keep the CDC resource running in ADF until the Copy job is verified."
+        "Generated case: bind the connection(s), `deploy --copy-jobs --apply`, schedule the Copy job at ADF's batch interval, then stop the ADF CDC resource at cutover.",
+        "Other cases: create a Fabric Copy job with the same source and destination connections and tables, in the incremental mode that fits; recreate any column mappings there.",
+        "Keep the CDC resource running in ADF until the Copy job is verified, and stop it before the Copy job's first scheduled run."
       ],
       "source_url": "https://learn.microsoft.com/en-us/fabric/data-factory/compare-fabric-data-factory-and-azure-data-factory",
       "emit": false,

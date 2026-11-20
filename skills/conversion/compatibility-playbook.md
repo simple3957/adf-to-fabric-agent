@@ -49,12 +49,15 @@ notebook / Spark job definition scaffold). Do: move the notebook or Spark job de
 
 ### artifact.adf_cdc
 An ADF **change data capture** resource (`Microsoft.DataFactory/factories/adfcdcs`; the Azure intake retrieves these into
-`source/changeDataCapture/`). **replaced**, manual (listed only). Fabric has no CDC artifact: Microsoft's comparison says
-Fabric manages incremental data movement through **Copy jobs** instead of CDC artifacts. The finding names the source and
-target linked services, the tables and the mapping count so a person can recreate it.
-Do: create a Fabric Copy job with the same source and destination connections and tables, in the incremental mode that
-fits, and recreate the column mappings; keep the CDC resource running in ADF until the Copy job is verified. The converter
-does **not** generate a Copy job: its item definition is not a documented schema the project can validate.
+`source/changeDataCapture/`). **replaced**. Fabric has no CDC artifact: Microsoft's comparison says Fabric manages incremental
+data movement through **Copy jobs** instead of CDC artifacts. The converter generates a Copy job in CDC mode (merge by the same
+keys, disabled schedule at ADF's batch interval) for the documented case: native CDC, Azure SQL Database to Azure SQL Database,
+keys, upsert and delete (live-verified 2026-11-19). Skip initial load is a difference (the Copy job always copies a snapshot
+first). The finding states the Copy job's status; a manual one names the reason (target keeps deleted rows, insert only, no keys,
+column mappings, no native CDC, another store, several connections).
+Do: bind the connection, `deploy --copy-jobs --apply`, verify a run, then at cutover stop the ADF CDC resource and enable the
+Copy job's schedule. For a manual one: create a Fabric Copy job with the same connections and tables, in the incremental mode that
+fits; keep the CDC resource running in ADF until the Copy job is verified.
 
 ### Azure Synapse Link (not detectable)
 Not a catalog entry, because it is configured in Synapse and the source database, not in an ADF or pipeline export, so no

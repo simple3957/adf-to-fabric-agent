@@ -32,6 +32,7 @@ from adf2fabric.project.conversion import (
     AssistedNote,
     ConversionOutcome,
     ConversionStatus,
+    CopyJobNote,
     Prerequisite,
     ProjectConversion,
 )
@@ -168,6 +169,7 @@ class ConversionAgent:
         if not selected:
             conv = self._assemble(pid, d, [], ctx, ConversionOutcome.no_pipelines, "No pipelines to convert.",
                                   compute_sources)
+            self._copy_jobs(pid, d, ctx, conv)
             self.store.save_conversion(pid, conv)
             return ConversionResult(success=True, conversion=conv, message="No pipelines found to convert.",
                                     problems=resolutions.problems)
@@ -242,6 +244,7 @@ class ConversionAgent:
         all_fine = all(r.status is ConversionStatus.converted for r in converted) and not lost
         outcome = ConversionOutcome.converted if all_fine else ConversionOutcome.partial
         conv = self._assemble(pid, d, converted, ctx, outcome, "", compute_sources, contents)
+        self._copy_jobs(pid, d, ctx, conv)
         conv.assisted = [AssistedNote(**n) for n in assisted if n["pipeline"].lower() in {p.name.lower() for p in selected}]
         conv.schema_notes += [f"Converted from a reviewed model-assisted edit of the source (not the original file): {n.pipeline}, accepted "
                               f"{n.accepted_at or '?'} by {n.accepted_by or '?'}{' and edited' if n.edited else ''}." for n in conv.assisted] + assist_log
@@ -257,6 +260,44 @@ class ConversionAgent:
         msg = (f"Converted {conv.pipeline_count} pipeline(s), {conv.activity_count} activities: "
                + ", ".join(f"{v} {k}" for k, v in sorted(conv.status_counts.items()) if v) + ".")
         return ConversionResult(success=True, conversion=conv, message=msg, problems=resolutions.problems)
+
+    def _copy_jobs(self, pid: str, d: AdfSemanticDiscovery, ctx: ProjectContext, conv: ProjectConversion) -> None:
+        """ADF CDC resources -> Fabric Copy jobs (CDC mode): conversion/copy-jobs/<name>.json (the plan) and, when generated,
+        conversion/copy-jobs/<name>.CopyJob/copyjob-content.json. Factory-level: written whichever pipelines were selected."""
+        import shutil
+
+        from adf2fabric.agent.conversion import cdc
+
+        folder = self.store.conversion_dir(pid) / cdc.FOLDER
+        if folder.exists():  # a Copy job from an earlier conversion must not be deployed when its CDC resource is gone
+            shutil.rmtree(folder)
+        for c in sorted(d.change_data_captures, key=lambda c: c.name.lower()):
+            p = cdc.plan(c, ctx)
+            safe = re.sub(r"[^A-Za-z0-9._-]+", "_", c.name).strip("._") or "cdc"
+            note = CopyJobNote(**p.to_dict())
+            if p.content is not None:
+                note.file = f"{cdc.FOLDER}/{safe}.CopyJob/copyjob-content.json"
+                self.store.write_conversion_file(pid, note.file, json.dumps(p.content, indent=2, ensure_ascii=False) + "\n")
+            self.store.write_conversion_file(pid, f"{cdc.FOLDER}/{safe}.json", json.dumps(
+                {**note.model_dump(), "fabricApi": "POST /v1/workspaces/{workspaceId}/copyJobs", "definition": cdc.DEFINITION_URL},
+                indent=2, ensure_ascii=False) + "\n")
+            conv.copy_jobs.append(note)
+            outcome = (f" Copy job: {note.status.replace('_', ' ')} ({note.file})." if note.file else
+                       f" Copy job: not generated - {'; '.join(note.reasons)}.")
+            conv.compatibility = [f.model_copy(update={"summary": f.summary + outcome})
+                                  if f.id == "artifact.adf_cdc" and f.subject == c.name else f for f in conv.compatibility]
+        if not conv.copy_jobs:
+            return
+        mine = [q for q in ctx.prereqs.values() if any(n.startswith("Copy job '") for n in q.needed_by)]
+        for q in mine:
+            target = conv.connections if q.kind in ("connection", "gateway", "credential") else conv.workspace_items
+            same = next((x for x in target if (x.kind, x.name.lower()) == (q.kind, q.name.lower())), None)
+            if same is None:
+                target.append(q.model_copy(deep=True))
+            else:
+                same.needed_by = sorted({*same.needed_by, *q.needed_by})
+        conv.connections.sort(key=lambda q: (q.kind, q.name.lower()))
+        conv.workspace_items.sort(key=lambda q: (q.kind, q.name.lower()))
 
     # ------------------------------------------------------------------------------------------------------
     def forecast(self, pid: str) -> list:

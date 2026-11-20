@@ -1698,19 +1698,26 @@ def reconstruct(project_name: str) -> None:
                                      "service principal of Fabric's tenant (secret from Key Vault).")
 @click.option("--bridge-client-id", "bridge_client_id", default=None, help="The service principal's application (client) id, with "
                                                                            "--bridge-identity service_principal.")
+@click.option("--copy-jobs", "copy_jobs", is_flag=True,
+              help="Also create the Copy jobs (CDC mode) generated from ADF change data capture resources. One already in the "
+                   "workspace is never modified; a created one does not run until it is run or scheduled.")
+@click.option("--copy-jobs-only", "copy_jobs_only", is_flag=True,
+              help="Only the Copy jobs. No pipeline is created or overwritten. Implies --copy-jobs.")
 @azure_auth_options()
 @click.option("--apply", "apply_", is_flag=True,
               help="Actually create/overwrite pipelines in Fabric. Without it this is a dry run (read-only).")
 @_audited("deploy")
 def deploy_cmd(project_name: str, workspace_id: str, pipelines: tuple[str, ...], with_children: bool,
                allow_unbound: bool, schedules: bool, schedules_only: bool, enable_schedules: bool, triggers: bool, triggers_only: bool,
-               bridge_identity: str, bridge_client_id: str | None, apply_: bool, auth: str, **auth_env: str | None) -> None:
+               bridge_identity: str, bridge_client_id: str | None, copy_jobs: bool, copy_jobs_only: bool, apply_: bool, auth: str,
+               **auth_env: str | None) -> None:
     """Deploy converted pipelines to a Fabric workspace (dry run unless --apply)."""
     import json as _json
 
     schedules = schedules or schedules_only
     triggers = triggers or triggers_only
-    no_pipelines = schedules_only or triggers_only  # only add schedules / rules to pipelines already in the workspace
+    copy_jobs = copy_jobs or copy_jobs_only
+    no_pipelines = schedules_only or triggers_only or copy_jobs_only  # only add schedules / rules to pipelines already in the workspace
 
     from adf2fabric.agent.deployment.fabric_deploy import (
         DeployError, DeployItem, FabricClient, child_refs, deploy,
@@ -1761,7 +1768,7 @@ def deploy_cmd(project_name: str, workspace_id: str, pipelines: tuple[str, ...],
             queue += [c.lower() for c in child_refs(available[n].content) if c.lower() in available]
         wanted = seen
     items = [available[n] for n in wanted if n in available]
-    if not items:
+    if not items and not copy_jobs_only:
         click.secho("Nothing to deploy (run `convert` first).", fg="yellow")
         sys.exit(1)
     try:
@@ -1793,7 +1800,7 @@ def deploy_cmd(project_name: str, workspace_id: str, pipelines: tuple[str, ...],
                     "Check `az login` with an account that has access to the workspace.", fg="red", err=True)
         sys.exit(1)
     if no_pipelines:
-        what = " AND ".join(w for w, on in (("SCHEDULES", schedules_only), ("TRIGGERS", triggers_only)) if on)
+        what = " AND ".join(w for w, on in (("SCHEDULES", schedules_only), ("TRIGGERS", triggers_only), ("COPY JOBS", copy_jobs_only)) if on)
         click.echo((f"{what} ONLY - no pipeline is created or changed" if apply_ else
                     f"{what} ONLY (dry run - nothing changed; add --apply)") + f"  workspace: {workspace_id}")
     else:
@@ -1834,6 +1841,8 @@ def deploy_cmd(project_name: str, workspace_id: str, pipelines: tuple[str, ...],
     if triggers:
         failed_schedules = _deploy_triggers(store, project_name, conversion, client, workspace_id, fabric_token, items, results,
                                             no_pipelines=no_pipelines, identity=bridge_identity, client_id=bridge_client_id) or failed_schedules
+    if copy_jobs:
+        failed_schedules = _deploy_copy_jobs(store, project_name, conversion, client, workspace_id, apply_) or failed_schedules
     if failed_schedules or any(r.action in ("refused", "failed") for r in results):
         sys.exit(2)
 
@@ -1879,6 +1888,43 @@ def _deploy_triggers(store, project_name: str, conversion, client, workspace_id:
     for r in res:
         click.secho(f"  - {r.trigger}: {r.action} - {r.detail}" + (f"\n      {r.folder}" if r.folder else ""), fg=colours[r.action])
     return False
+
+
+def _deploy_copy_jobs(store, project_name: str, conversion, client, workspace_id: str, apply_: bool) -> bool:
+    """The Copy job part of `deploy --copy-jobs`. True when something was refused or failed."""
+    import json as _json
+
+    from adf2fabric.agent.deployment.fabric_deploy import DeployError, deploy_copy_jobs
+
+    click.echo("COPY JOBS (Fabric Copy jobs in CDC mode, from ADF change data capture resources)")
+    base = store.conversion_dir(project_name)
+    jobs = []
+    for n in conversion.copy_jobs:
+        if not n.file:
+            click.secho(f"  - {n.cdc}: manual - not generated: {'; '.join(n.reasons)}", fg="yellow")
+            continue
+        try:
+            jobs.append((n.copy_job, _json.loads((base / n.file).read_text(encoding="utf-8")), n.schedule))
+        except (OSError, ValueError) as exc:
+            click.secho(f"  - {n.cdc}: failed - the Copy job file could not be read ({type(exc).__name__}); convert again", fg="red")
+            return True
+    if not conversion.copy_jobs:
+        click.echo("  none: the factory has no change data capture resource.")
+        return False
+    try:
+        res = deploy_copy_jobs(client, workspace_id, jobs, apply=apply_)
+    except DeployError as exc:
+        click.secho(f"  copy jobs failed: {exc}", fg="red", err=True)
+        return True
+    colours = {"create": "green", "exists": "yellow", "refused": "red", "failed": "red"}
+    for r in res:
+        click.secho(f"  - {r.name}: {r.action}{f' [{r.item_id}]' if r.item_id else ''} - {r.detail}", fg=colours[r.action])
+        if r.schedule:
+            click.echo(f"      schedule: {r.schedule}")
+    for n in conversion.copy_jobs:
+        for step in n.steps:
+            click.echo(f"      {n.cdc}: {step}")
+    return any(r.action in ("refused", "failed") for r in res)
 
 
 @cli.command(name="create-shortcut")

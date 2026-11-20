@@ -934,10 +934,33 @@ class AdfIntegrationRuntime(_Strict):
     note: str = ""
 
 
-class AdfChangeDataCapture(_Strict):
-    """An ADF change data capture resource (``Microsoft.DataFactory/factories/adfcdcs``), described, not converted.
+class AdfCdcTableMapping(_Strict):
+    """One source table -> target table pair of an ADF CDC resource (a ``DataMapperMappings`` entry), with what each side states.
 
-    Fabric has no CDC artifact: Microsoft's comparison says incremental data movement moves to Copy jobs.
+    ``None`` means the resource does not state it; nothing is defaulted."""
+
+    source: str  # entity name as authored, e.g. dbo.Orders
+    target: str
+    source_schema: Optional[str] = None
+    source_table: Optional[str] = None
+    target_schema: Optional[str] = None
+    target_table: Optional[str] = None
+    native_cdc: Optional[bool] = None  # source enableNativeCdc: read the database's own change data capture
+    net_changes: Optional[bool] = None
+    keys: list[str] = Field(default_factory=list)  # target key columns
+    insert: Optional[bool] = None
+    update: Optional[bool] = None
+    upsert: Optional[bool] = None
+    delete: Optional[bool] = None
+    column_mappings: int = 0  # explicit column mappings (0 = automatic mapping by name)
+    target_found: bool = True  # the target entity is defined in TargetEntities
+
+
+class AdfChangeDataCapture(_Strict):
+    """An ADF change data capture resource (``Microsoft.DataFactory/factories/adfcdcs``).
+
+    Fabric has no CDC artifact: Microsoft's comparison says incremental data movement moves to Copy jobs; the converter
+    generates one for the documented case (agent/conversion/cdc.py).
     """
 
     name: str
@@ -948,9 +971,13 @@ class AdfChangeDataCapture(_Strict):
     interval: Optional[int] = None
     source_linked_services: list[str] = Field(default_factory=list)
     target_linked_services: list[str] = Field(default_factory=list)
+    source_types: list[str] = Field(default_factory=list)  # linkedServiceType of each source connection
+    target_types: list[str] = Field(default_factory=list)
     source_tables: list[str] = Field(default_factory=list)
     target_tables: list[str] = Field(default_factory=list)
     mapping_count: int = 0
+    skip_initial_load: Optional[bool] = None  # source: do not copy the existing rows first
+    mappings: list[AdfCdcTableMapping] = Field(default_factory=list)
     parse_status: DiscoveryStatus = DiscoveryStatus.discovered
     note: str = ""
 

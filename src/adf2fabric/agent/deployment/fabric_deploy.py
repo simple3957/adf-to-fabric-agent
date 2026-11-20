@@ -414,6 +414,70 @@ def deploy_libraries(client: FabricClient, workspace: str, items: list[DeployIte
     return results, broken
 
 
+@dataclass
+class CopyJobResult:
+    name: str
+    action: str  # create | exists | refused | failed
+    item_id: Optional[str] = None
+    detail: str = ""
+    schedule: str = ""  # what happened to its schedule
+
+
+def deploy_copy_jobs(client: FabricClient, workspace: str, jobs: list[tuple[str, dict, Optional[dict]]], *,
+                     apply: bool) -> list[CopyJobResult]:
+    """Create each Copy job (ADF CDC resource -> Copy job in CDC mode, agent/conversion/cdc.py) that is not in the workspace yet, and
+    its schedule (always disabled: a person enables it at cutover, after stopping the ADF CDC resource).
+
+    A Copy job that already exists is never modified (its CDC position would be reset); only a missing schedule is added to it. One
+    with an unbound placeholder is refused: a Copy job needs its real connections and database."""
+    from adf2fabric.agent.conversion.cdc import JOB_TYPE
+
+    if not jobs:
+        return []
+    existing = client.list_items(workspace, "CopyJob")
+    out: list[CopyJobResult] = []
+    for name, content, schedule in jobs:
+        item_id = existing.get(name.lower())
+        if item_id:
+            r = CopyJobResult(name, "exists", item_id, "already in the workspace; not modified")
+        else:
+            open_ = unbound_placeholders(content)
+            if open_:
+                out.append(CopyJobResult(name, "refused", None, f"unbound: {', '.join(open_)} - bind them in the resolutions file and "
+                                                                 "convert again"))
+                continue
+            if not apply:
+                out.append(CopyJobResult(name, "create", None, "dry run: nothing was changed",
+                                         "dry run: would create it disabled" if schedule else ""))
+                continue
+            try:
+                client.create_item(workspace, name, "CopyJob", {"copyjob-content.json": json.dumps(content, indent=2)})
+                item_id = client.list_items(workspace, "CopyJob").get(name.lower())
+                if not item_id:
+                    raise DeployError(f"'{name}' was created but Fabric did not list it")
+            except DeployError as exc:
+                out.append(CopyJobResult(name, "failed", None, str(exc)))
+                continue
+            r = CopyJobResult(name, "create", item_id, "done; it does not run until it is run or its schedule is enabled")
+        if schedule:
+            try:
+                have = list_schedules(client, workspace, item_id, JOB_TYPE)
+                same = next((e for e in have if _same_schedule(e.get("configuration") or {}, schedule["configuration"])), None)
+                if same:
+                    r.schedule = "an identical schedule already exists; left unchanged"
+                elif have:
+                    r.schedule = f"not added: the Copy job already has {len(have)} other schedule(s); check them in the portal"
+                elif not apply:
+                    r.schedule = "dry run: would create it disabled"
+                else:
+                    create_schedule(client, workspace, item_id, {"enabled": False, "configuration": schedule["configuration"]}, JOB_TYPE)
+                    r.schedule = f"created disabled: every {schedule['configuration'].get('interval')} minute(s)"
+            except DeployError as exc:
+                r.action, r.schedule = "failed", f"schedule: {exc}"
+        out.append(r)
+    return out
+
+
 def deploy(client: FabricClient, workspace: str, items: list[DeployItem], *, apply: bool,
            allow_unbound: bool = False, libraries: Optional[dict[str, dict[str, str]]] = None,
            library_results: Optional[list[LibraryResult]] = None) -> list[DeployResult]:
@@ -513,8 +577,8 @@ class UnreadableSchedules(DeployError):
     (preview, made in the portal), List Item Schedules answers 400 InvalidConfiguration for the whole item."""
 
 
-def list_schedules(client: FabricClient, workspace: str, item_id: str) -> list[dict]:
-    url = f"{FABRIC_API}/workspaces/{workspace}/items/{item_id}/jobs/{SCHEDULE_JOB_TYPE}/schedules"
+def list_schedules(client: FabricClient, workspace: str, item_id: str, job_type: str = SCHEDULE_JOB_TYPE) -> list[dict]:
+    url = f"{FABRIC_API}/workspaces/{workspace}/items/{item_id}/jobs/{job_type}/schedules"
     found: list[dict] = []
     token: Optional[str] = None
     while True:
@@ -531,8 +595,9 @@ def list_schedules(client: FabricClient, workspace: str, item_id: str) -> list[d
             return found
 
 
-def create_schedule(client: FabricClient, workspace: str, item_id: str, body: dict) -> Optional[str]:
-    url = f"{FABRIC_API}/workspaces/{workspace}/items/{item_id}/jobs/{SCHEDULE_JOB_TYPE}/schedules"
+def create_schedule(client: FabricClient, workspace: str, item_id: str, body: dict,
+                    job_type: str = SCHEDULE_JOB_TYPE) -> Optional[str]:
+    url = f"{FABRIC_API}/workspaces/{workspace}/items/{item_id}/jobs/{job_type}/schedules"
     resp = client._call("POST", url, body)
     if resp.status_code != 201:
         raise DeployError(f"Creating the schedule failed (HTTP {resp.status_code}): {_error_text(resp)}")

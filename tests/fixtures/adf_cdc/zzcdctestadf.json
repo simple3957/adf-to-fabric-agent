@@ -1,0 +1,185 @@
+{
+  "name": "zzcdctestadf",
+  "properties": {
+    "Policy": {
+      "mode": "Microbatch",
+      "recurrence": {
+        "frequency": "Minute",
+        "interval": 15
+      }
+    },
+    "SourceConnectionsInfo": [
+      {
+        "Connection": {
+          "commonDslConnectorProperties": [
+            {
+              "name": "allowSchemaDrift",
+              "value": true
+            },
+            {
+              "name": "inferDriftedColumnTypes",
+              "value": true
+            },
+            {
+              "name": "format",
+              "value": "table"
+            },
+            {
+              "name": "store",
+              "value": "sqlserver"
+            },
+            {
+              "name": "skipInitialLoad",
+              "value": false
+            }
+          ],
+          "isInlineDataset": true,
+          "linkedService": {
+            "referenceName": "LS_zz_cdc_sql",
+            "type": "LinkedServiceReference"
+          },
+          "linkedServiceType": "AzureSqlDatabase",
+          "type": "linkedservicetype"
+        },
+        "SourceEntities": [
+          {
+            "name": "dbo.zz_cdc_test",
+            "properties": {
+              "dslConnectorProperties": [
+                {
+                  "name": "schemaName",
+                  "value": "dbo"
+                },
+                {
+                  "name": "tableName",
+                  "value": "zz_cdc_test"
+                },
+                {
+                  "name": "enableNativeCdc",
+                  "value": true
+                },
+                {
+                  "name": "netChanges",
+                  "value": true
+                }
+              ],
+              "schema": []
+            }
+          }
+        ]
+      }
+    ],
+    "TargetConnectionsInfo": [
+      {
+        "Connection": {
+          "commonDslConnectorProperties": [
+            {
+              "name": "allowSchemaDrift",
+              "value": true
+            },
+            {
+              "name": "inferDriftedColumnTypes",
+              "value": true
+            },
+            {
+              "name": "format",
+              "value": "table"
+            },
+            {
+              "name": "store",
+              "value": "sqlserver"
+            },
+            {
+              "name": "deletable",
+              "value": false
+            },
+            {
+              "name": "insertable",
+              "value": true
+            },
+            {
+              "name": "updateable",
+              "value": false
+            },
+            {
+              "name": "upsertable",
+              "value": false
+            },
+            {
+              "name": "skipDuplicateMapInputs",
+              "value": true
+            },
+            {
+              "name": "skipDuplicateMapOutputs",
+              "value": true
+            }
+          ],
+          "isInlineDataset": true,
+          "linkedService": {
+            "referenceName": "LS_zz_cdc_sql",
+            "type": "LinkedServiceReference"
+          },
+          "linkedServiceType": "AzureSqlDatabase",
+          "type": "linkedservicetype"
+        },
+        "DataMapperMappings": [
+          {
+            "attributeMappingInfo": {
+              "attributeMappings": []
+            },
+            "sourceConnectionReference": {
+              "connectionName": "LS_zz_cdc_sql",
+              "type": "linkedservicetype"
+            },
+            "sourceEntityName": "dbo.zz_cdc_test",
+            "targetEntityName": "dbo.zz_cdc_target_adf"
+          }
+        ],
+        "Relationships": [],
+        "TargetEntities": [
+          {
+            "name": "dbo.zz_cdc_target_adf",
+            "properties": {
+              "dslConnectorProperties": [
+                {
+                  "name": "schemaName",
+                  "value": "dbo"
+                },
+                {
+                  "name": "tableName",
+                  "value": "zz_cdc_target_adf"
+                },
+                {
+                  "name": "deletable",
+                  "value": true
+                },
+                {
+                  "name": "updateable",
+                  "value": true
+                },
+                {
+                  "name": "upsertable",
+                  "value": true
+                },
+                {
+                  "name": "defaultToUpsert",
+                  "value": true
+                },
+                {
+                  "name": "keys",
+                  "value": [
+                    "id"
+                  ]
+                }
+              ],
+              "schema": []
+            }
+          }
+        ]
+      }
+    ],
+    "allowVNetOverride": false,
+    "status": "Running"
+  },
+  "type": "Microsoft.DataFactory/factories/adfcdcs"
+}

@@ -71,7 +71,7 @@ results:
 - Synapse-only activity types other than `SqlPoolStoredProcedure` fall under "no rule". `SqlPoolStoredProcedure` is
   converted to a Fabric Stored procedure activity on a connection bound by pool name (`connection:sqlpool:<pool>`, see
   [conversion.md](conversion.md)); Fabric lists Azure Synapse Analytics as a store for that activity.
-- **Azure Synapse Link** (replaced by Fabric Mirroring) is configured outside any ADF export, so it cannot be detected. ADF **change data capture** resources are detected and reported, but no Fabric Copy job is generated.
+- **Azure Synapse Link** (replaced by Fabric Mirroring) is configured outside any ADF export, so it cannot be detected. ADF **change data capture** resources become a Fabric Copy job in CDC mode for native CDC from Azure SQL Database to Azure SQL Database; any other store or setting Fabric cannot match is manual, with the reason.
 
 ## Activities nested deeper than discovery reads
 
