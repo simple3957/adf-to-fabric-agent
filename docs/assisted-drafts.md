@@ -95,3 +95,8 @@ what was changed to fit this project:
 | Draft kinds: procedures, views, tables, scripts, pipelines, notebooks | Pipelines only (the objects this project converts with a model-free engine) |
 | Demo mode with canned drafts | Not built (demo mode was removed on 2026-11-11). The tests that used a fake model were removed the same day. |
 | Chat assistants that fall back to simple commands without a model | Not built: this project has no chat layer |
+
+**Candidates skip what Deploy creates (2026-11-23).** A pipeline whose only open activities wait for a notebook or Spark job definition the tool
+generates (`*_pending`, `connections/needs.is_waiting`) is not a candidate: a corrected ADF source cannot help, Deploy creates the item and the
+next Convert binds it. Checked with `ADF2FABRIC_LLM=on` on the real projects (2026-11-23): no pipeline, SSIS package, U-SQL script or data flow
+step was left for a draft. The Claude CLI bundled with the VS Code extension can be used by pointing `CLAUDE_CLI` at its `claude.exe`.

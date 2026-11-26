@@ -424,6 +424,9 @@ def convert_verdict(result: dict) -> tuple[str, str]:
 
 # ---- 3. convert -----------------------------------------------------------------------------------------------------------
 def convert(api: ApiClient, pid: str, result: dict | None) -> None:
+    import panels_ext
+
+    panels_ext.code_translation(api, pid)  # notebooks first: the converted pipelines point at them (moved from Review, 2026-11-25)
     st.caption("'Converted' is not the same as 'ready to run': a pipeline is ready only when all its connections are bound. "
                "Apply connections in the Connect step first.")
     brief = options.agreed(api, pid)

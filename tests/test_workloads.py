@@ -582,3 +582,20 @@ def test_a_notebook_copy_for_another_workspace_reads_that_workspaces_lakehouse()
 # --- Deploy creates the generated notebooks a workspace is missing (2026-11-10) ---------------------------------------------------
 
 
+
+
+def test_a_run_for_one_pipeline_keeps_every_other_workload_as_it_was(tmp_path):
+    """`workloads-generate --pipeline X` replaced the whole manifest with X's workloads until 2026-11-24, dropping the others' generated
+    code, approvals and Fabric ids (found running the tool on the UI-test project: 8 approved notebooks disappeared from the manifest)."""
+    store, pid = _project(tmp_path, ESTATE)
+    _discover(store)
+    f = tmp_path / "nb.py"
+    f.write_text("# Databricks notebook source\ndf = spark.range(1)\n", encoding="utf-8")
+    store.save_workload_manifest(pid, build_manifest(store, pid, Options(generate=True, local_files={"/Shared/etl/nb_clean": str(f)},
+                                                                         pipelines={"pl_dbx"}), NOW))
+    lifecycle.approve(store, pid, "nb_clean", by="Pat", now=NOW)
+    before = _w(store.load_workload_manifest(pid), "nb_clean")
+    m = build_manifest(store, pid, Options(generate=True, local_files=dict(LOCAL), pipelines={"pl_jobs"}), NOW)  # another pipeline only
+    assert _w(m, "nb_clean") == before and _w(m, "nb_clean").approval.by == "Pat"
+    assert any(w.used_by and w.used_by[0].lower().startswith("pl_jobs") for w in m.workloads)
+    assert any("other workload(s) were kept as they were" in n for n in m.notes)

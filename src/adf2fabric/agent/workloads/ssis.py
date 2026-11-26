@@ -32,6 +32,7 @@ from typing import Any, Optional
 
 from adf2fabric.agent.workloads import ssis_expr as X
 from adf2fabric.agent.workloads.dataflow import _code_cell
+from adf2fabric.agent.workloads.steps import Step
 
 
 class Untranslated(Exception):
@@ -229,6 +230,7 @@ class Translation:
     writes: list[str] = field(default_factory=list)
     drafted: list[str] = field(default_factory=list)
     context: dict[str, dict] = field(default_factory=dict)  # key -> {"text", "dataframes", "variables", "output"}
+    steps: list = field(default_factory=list)  # every task and data flow component in order (workloads/steps.Step), for the conversion options
 
 
 _SQL_HELPERS = '''
@@ -393,6 +395,9 @@ class _T:
             except (Untranslated, X.Untranslated) as exc:
                 body, g, why = None, None, str(exc) or type(exc).__name__
             self.tr.context[key] = {"text": self.describe(task), "dataframes": {}, "variables": [v.py for v in self.pkg.vars], "output": ""}
+            if task.kind not in ("dataflow", "sequence", "foreach", "forloop"):  # data flow components and container children are steps of their own
+                self.tr.steps.append(Step(key, "control", text=self.describe(task), why=why,
+                                          rule_code=None if body is None else "\n".join(body) + "\n"))
             if body is None:
                 d = self.draft_for(key)
                 if d:
@@ -554,6 +559,16 @@ class _T:
                 err = ""
             except (Untranslated, X.Untranslated, KeyError, IndexError, StopIteration) as exc:
                 err = str(exc) or type(exc).__name__
+            ct = _ctype(comp)
+            role = "source" if ct.endswith("Source") else "sink" if ct.endswith("Destination") else "transform"
+            step = Step(key, role, None if role == "sink" else _dv(name), text=self.describe_comp(comp), why=err,
+                        rule_code=None if err else "\n".join(lines) + "\n", schema=self.spark_schema(comp) if role == "source" else None)
+            step.outputs = sorted({frames[(ready, _a(o, 'name'))][0] for o in self.outputs(comp) if (ready, _a(o, 'name')) in frames})
+            self.tr.steps.append(step)
+            chosen = self.drafts.get(key)
+            if not err and role == "transform" and chosen and chosen.get("code") and chosen.get("over_rules"):  # chosen over the rules
+                step.chosen = True
+                lines = self.marked(key, "a conversion option a person chose over the fixed rules", chosen).splitlines()
             self.tr.context[key] = {"text": self.describe_comp(comp), "dataframes": {v: list(c) for v, c in {f[0]: f[1] for f in frames.values()}.items()},
                                     "variables": [v.py for v in self.pkg.vars], "output": _dv(name)}
             if err:
@@ -582,6 +597,14 @@ class _T:
     def outputs(self, comp: ET.Element) -> list[ET.Element]:
         outs = next((x for x in comp if _local(x.tag) == "outputs"), None)
         return [o for o in (_kids(outs, "output") if outs is not None else []) if _a(o, "isErrorOut").lower() != "true"]
+
+    def spark_schema(self, comp: ET.Element) -> Optional[str]:
+        """The StructType code of a source component's first output (its declared columns and types), or None when it declares none."""
+        outs = self.outputs(comp)
+        cols = next((x for x in outs[0] if _local(x.tag) == "outputColumns"), None) if outs else None
+        fields = [f"StructField({_a(c, 'name')!r}, _parse_type({_DF_SPARK.get(_a(c, 'dataType'), 'string')!r}), True)"
+                  for c in (_kids(cols, "outputColumn") if cols is not None else [])]
+        return "StructType([" + ", ".join(fields) + "])" if fields else None
 
     def out_cols(self, out: ET.Element) -> dict[str, Optional[str]]:
         cols = next((x for x in out if _local(x.tag) == "outputColumns"), None)
@@ -720,7 +743,9 @@ class _T:
                         keys.append(f"F.col({srcc!r}).alias({nm!r})")
                     else:
                         fn = {"1": f"F.count(F.col({srcc!r}))", "2": "F.count(F.lit(1))", "3": f"F.countDistinct(F.col({srcc!r}))", "4": f"F.sum(F.col({srcc!r}))",
-                              "5": f"F.avg(F.col({srcc!r}))", "6": f"F.max(F.col({srcc!r}))", "7": f"F.min(F.col({srcc!r}))"}.get(kind)
+                              "5": f"F.avg(F.col({srcc!r}))", "6": f"F.min(F.col({srcc!r}))", "7": f"F.max(F.col({srcc!r}))"}.get(kind)
+                        # Microsoft's AggregationType: Group by 0, Count 1, Count all 2, Count distinct 3, Sum 4, Average 5, Minimum 6, Maximum 7
+                        # (transformation-custom-properties, read 2026-11-24; 6 and 7 were swapped until then, found by a model's review)
                         if fn is None:
                             raise Untranslated(f"aggregation type {kind}")
                         aggs.append(f"{fn}.alias({nm!r})")
@@ -740,6 +765,9 @@ class _T:
             if not keyed:
                 raise Untranslated("the Sort has no sort keys")
             keyed.sort()
+            if any(src_cols.get(n) in ("str", None) for _, _, n in keyed):
+                self.tr.notes.append(f"Sort '{name}': text keys are ordered by their bytes in Spark, not by the package's locale (LocaleID) as SSIS "
+                                     "does; mixed case and accented values can come out in another order")
             orders = ", ".join(f"F.col({n!r}).{'desc' if d else 'asc'}()" for _, d, n in keyed)
             dedupe = props.get("EliminateDuplicates", "false").lower() == "true"
             set_out(out, dict(src_cols))

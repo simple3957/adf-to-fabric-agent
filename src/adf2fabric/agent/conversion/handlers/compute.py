@@ -175,7 +175,7 @@ def convert_databricks_notebook(cx: ActivityBuilder) -> None:
         return _block(cx, "databricks_notebook_pending",
                       "the activity mapping chose a Fabric notebook for it, but its migrated notebook is not approved and in this workspace "
                       "yet, or the activity passes libraries or parameters the notebook does not read.",
-                      "Generate the notebook (Review > Compute), approve it on the Deploy step (Deploy creates it), then convert again.",
+                      "Generate the notebook (Convert > Translate the code), approve it on the Deploy step (Deploy creates it), then convert again.",
                       "Set 'chosen' to databricks in the activity mapping to keep it running on Azure Databricks.", disposition="replace")
     ls = _ls(cx)
     if not ls:
@@ -262,7 +262,7 @@ def convert_databricks_other(cx: ActivityBuilder) -> None:
             return
         if cx.choice("spark") == "fabric" or cx.pc.project.workloads:
             what = ("its Python file runs as a Fabric notebook" if python else "its JAR runs as a Fabric Spark job definition")
-            how = ("Generate it (Review > Compute, reading the file from DBFS), approve it on the Deploy step (Deploy creates it), then convert again."
+            how = ("Generate it (Convert > Translate the code, reading the file from DBFS), approve it on the Deploy step (Deploy creates it), then convert again."
                    if python else "Put the JAR in OneLake / ADLS (or name its abfss:// library), generate and approve the Spark job definition; "
                    "Deploy creates it, then convert again.")
             return _block(cx, "databricks_python_pending" if python else "databricks_jar_pending",
@@ -452,7 +452,7 @@ def _hdinsight_spark_as_sjd(cx: ActivityBuilder) -> None:
     if sjd.startswith("<"):
         return _block(cx, "hdinsight_spark_job_pending",
                       f"its job runs as the Fabric Spark job definition '{job}', which is not in this Fabric workspace yet.",
-                      "Generate it (workloads-generate, or Review > Compute > Generate Fabric notebooks), have a person approve it, create it "
+                      "Generate it (workloads-generate, or Convert > Translate the code > Generate Fabric notebooks), have a person approve it, create it "
                       "with workloads-deploy --resolutions conversion/resolutions.json, then convert again.",
                       "Recreate the job on the Fabric HDInsight activity using the original program settings.", disposition="replace")
     tp: dict[str, Any] = {"sparkJobDefinitionId": sjd, "workspaceId": cx.workspace()}
@@ -656,7 +656,7 @@ def convert_spark_job(cx: ActivityBuilder) -> None:
         cx.summary = f"SparkJob '{a.name}' -> Fabric Spark job definition activity bound to the migrated definition '{job}'."
         return
     cx.manual("spark_job_migrate", f"Spark job definition '{job}' must be recreated in Fabric.",
-              "Generate it from the Synapse definition (Review > Compute), approve it on the Deploy step (Deploy creates it), or create it by "
+              "Generate it from the Synapse definition (Convert > Translate the code), approve it on the Deploy step (Deploy creates it), or create it by "
               "hand and bind its item id.")
     cx.summary = f"SparkJob '{a.name}' -> Fabric Spark job definition activity (scaffold) for '{job}'."
 

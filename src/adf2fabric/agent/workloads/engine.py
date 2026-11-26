@@ -738,6 +738,14 @@ def build_manifest(store: ProjectStore, project_id: str, opts: Optional[Options]
                     # the one that is (found 2026-11-18, regenerating the UI-test project)
                     entry.artifact.fabric_item_ids = dict(old.artifact.fabric_item_ids)
             entries.append(entry)
+    if opts.pipelines is not None and previous is not None:
+        # a run for some pipelines only touches their workloads: every other record (generated code, approval, Fabric ids) is kept as it
+        # was. Until 2026-11-24 a `--pipeline` run replaced the whole manifest with its own workloads, dropping the rest.
+        done = {e.id for e in entries}
+        kept = [w for w in previous.workloads if w.id not in done]
+        if kept:
+            entries += kept
+            notes.append(f"Only the workloads of {', '.join(sorted(opts.pipelines))} were assessed; {len(kept)} other workload(s) were kept as they were.")
     envs: list = []
     if plan is not None:
         users: dict[str, list[str]] = {}
@@ -750,9 +758,18 @@ def build_manifest(store: ProjectStore, project_id: str, opts: Optional[Options]
             if opts.generate:
                 environments.generate(e, project_dir, read)
         envs = environments.keep_decisions(envs, previous.environments if previous else [])
+        if opts.pipelines is not None and previous is not None:  # a scoped run keeps the other workloads' Environments and their users
+            have = {e.id: e for e in envs}
+            for pe in previous.environments:
+                if pe.id not in have:
+                    envs.append(pe)
+                else:
+                    have[pe.id].used_by = sorted(set(have[pe.id].used_by) | set(pe.used_by))
         by_spec = {u: e.id for e in envs for u in e.used_by}
+        assessed = {s.id for s in specs_seen}
         for entry in entries:
-            entry.fabric_environment = by_spec.get(entry.id)
+            if entry.id in assessed:  # a kept record keeps its own Environment link
+                entry.fabric_environment = by_spec.get(entry.id)
     manifest = WorkloadManifest(project_id=project_id, source_commit_sha=d.source_commit_sha, created_at=previous.created_at if previous else now,
                                 updated_at=now, workloads=sorted(entries, key=lambda e: e.id), environments=sorted(envs, key=lambda e: e.id))
     manifest.summary = summarize(manifest)

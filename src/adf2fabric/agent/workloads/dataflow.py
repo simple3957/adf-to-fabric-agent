@@ -22,6 +22,8 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
+from adf2fabric.agent.workloads.steps import Step
+
 # =====================================================================================================================
 # 1. tokens and the script's syntax tree
 # =====================================================================================================================
@@ -490,6 +492,7 @@ class Translation:
     writes: list[str] = field(default_factory=list)  # paths written
     notes: list[str] = field(default_factory=list)  # review items that are translated but worth a look
     drafted: list[str] = field(default_factory=list)  # steps whose code is a model draft a person accepted (agent/assist/dataflow_steps.py)
+    steps: list = field(default_factory=list)  # every step in order (workloads/steps.Step), for the conversion options and their trial
 
 
 def _code_cell(src: str, tags: Optional[list[str]] = None) -> dict:
@@ -554,9 +557,29 @@ def translate(script_text: str, nodes: dict[str, dict], datasets: dict[str, dict
                                "from pyspark.sql import functions as F\nfrom pyspark.sql import Window\n"
                                "from pyspark.sql.types import *  # noqa: F403 - the declared source schemas\n"))
     for st in script.statements:
+        role = st.transform if st.transform in ("source", "sink") else "transform"
+        step = Step(st.name, role, None if role == "sink" else _var(st.name), text=f"{st.name}: {st.transform}"
+                    + (f" of {', '.join(st.inputs)}" if st.inputs else ""))
+        tr.steps.append(step)
+        if role == "source":
+            try:
+                step.schema = _schema(st.args)
+            except Untranslated:
+                step.schema = None
         try:
             code = _step(st, nodes, datasets, endpoints, tr)
+            step.rule_code = code
+            chosen = (drafts or {}).get(st.name)
+            if role == "transform" and chosen and chosen.get("code") and chosen.get("over_rules"):  # an option a person chose over the rules
+                step.chosen = True
+                tr.drafted.append(f"{st.name} ({st.transform})")
+                tr.notes.append(f"step {st.name} ({st.transform}) runs a conversion option chosen over the fixed rules by "
+                                f"{chosen.get('accepted_by') or '?'}: review it")
+                code = (f"# [adf2fabric] CHOSEN OPTION: step '{st.name}' runs {chosen.get('source') or 'model'}-written code a person chose over the "
+                        f"fixed rules ({chosen.get('accepted_by') or '?'}, {chosen.get('accepted_at') or '?'}; trial in Fabric: "
+                        f"{chosen.get('trial') or 'none'}).\n" + chosen["code"].rstrip() + "\n")
         except (Untranslated, ScriptError, KeyError, IndexError) as exc:
+            step.why = str(exc) or type(exc).__name__
             why = str(exc) or type(exc).__name__
             draft = (drafts or {}).get(st.name)
             if draft and draft.get("code") and st.transform not in ("source", "sink"):  # storage I/O is never model-written

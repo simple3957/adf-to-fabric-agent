@@ -115,6 +115,7 @@ def open_items(store: ProjectStore, pid: str, workspace: Optional[str] = None) -
     if other:
         raw = [e for e in raw if not _scoped(e)] + _kept(store, pid, ws)
     entries = {(str(e.get("type")), str(e.get("key", "")).lower()): str(e.get("value", "")) for e in raw}
+    found = {str(e.get("key", "")).lower(): str(e["found"]) for e in raw if e.get("type") == "ItemToId" and e.get("found")}  # filled by autoresolve
     ls_names = _linked_service_names(store, pid)
     out: list[dict[str, Any]] = []
     for q in conv.workspace_items:
@@ -123,13 +124,15 @@ def open_items(store: ProjectStore, pid: str, workspace: Optional[str] = None) -
             continue  # a child pipeline and the workspace are filled in at deploy
         label, item_type = ITEM_KINDS[kind]
         out.append({"key": q.name, "kind": kind, "name": name, "label": label, "item_type": item_type, "detail": q.detail,
-                    "needed_by": list(q.needed_by), "bound": q.bound and not other, "value": entries.get(("ItemToId", q.name.lower())) or None})
+                    "needed_by": list(q.needed_by), "bound": q.bound and not other, "value": entries.get(("ItemToId", q.name.lower())) or None,
+                    "found": found.get(q.name.lower())})
     for q in conv.connections:
         if q.name.lower() in ls_names:
             continue  # belongs to a linked service: the Connect step
         key = f"connection:{q.name}"
         out.append({"key": key, "kind": "connection", "name": q.name, "label": "Fabric connection", "item_type": "Connection", "detail": q.detail,
-                    "needed_by": list(q.needed_by), "bound": q.bound, "value": entries.get(("ItemToId", key.lower())) or None})
+                    "needed_by": list(q.needed_by), "bound": q.bound, "value": entries.get(("ItemToId", key.lower())) or None,
+                    "found": found.get(key.lower())})
     return sorted(out, key=lambda i: (i["bound"], i["kind"], i["name"].lower()))
 
 
@@ -152,8 +155,9 @@ def set_binding(store: ProjectStore, pid: str, key: str, value: str, workspace: 
         entries = _resolution_entries(store, pid)
         for e in entries:
             if e.get("type") == "ItemToId" and str(e.get("key", "")).lower() == key.lower():
-                changed = e.get("value") != value
+                changed = e.get("value") != value or "found" in e
                 e["value"] = value
+                e.pop("found", None)  # chosen by a person now, not found by the tool
                 break
         else:
             entries.append({"type": "ItemToId", "key": key, "value": value})

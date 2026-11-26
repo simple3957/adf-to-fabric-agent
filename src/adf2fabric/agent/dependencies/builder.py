@@ -233,8 +233,12 @@ def _gaps(d: AdfSemanticDiscovery, m: Optional[SourceManifest]) -> list[SourceGa
 
 def build_inventory(d: AdfSemanticDiscovery, manifest: Optional[SourceManifest] = None,
                     checks: Optional[dict[str, AccessCheck]] = None, checks_requested: Iterable[str] = (),
-                    now: Optional[datetime] = None, previous: Optional[DependencyInventory] = None) -> DependencyInventory:
-    """The dependency inventory of ``d``. ``checks`` maps ``access_key(dep)`` to a completed probe."""
+                    now: Optional[datetime] = None, previous: Optional[DependencyInventory] = None,
+                    not_needed: Optional[dict[str, str]] = None) -> DependencyInventory:
+    """The dependency inventory of ``d``. ``checks`` maps ``access_key(dep)`` to a completed probe. ``not_needed``: linked service (lower case)
+    -> why the last conversion no longer needs it (``connections/needs.py``); such a linked service stays in the inventory, marked resolved
+    by conversion with what it was flagged as from the source, and blocks nothing (2026-11-25: a U-SQL pipeline waited for its retired Data
+    Lake Analytics linked service although its script runs as a Fabric notebook)."""
     now = now or datetime.now(timezone.utc)
     gaps = _gaps(d, manifest)
     unavailable_kinds: set[T] = set()
@@ -266,6 +270,11 @@ def build_inventory(d: AdfSemanticDiscovery, manifest: Optional[SourceManifest] 
 
     for dep in g.deps.values():
         _implication(dep, d, g, runtimes)
+        why = (not_needed or {}).get(dep.name.lower()) if dep.type is T.linked_service else None
+        if why and dep.migration.category not in (C.informational, C.resolved_by_conversion):
+            was = dep.migration.summary
+            dep.migration = MigrationImplication(category=C.resolved_by_conversion, blocks=False,
+                                                 summary=f"Resolved by conversion. {why} (From the source alone: {was})")
     _attach_checks(g, checks or {})
     findings = _findings(d, g, gaps, cycles)
     order, waves = _order_and_waves(d, g, cycles)

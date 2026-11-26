@@ -114,7 +114,30 @@ is missing or has another type, the pipelines that read it are refused. The pack
 Generated JSON carries tokens such as `<connection:LS_SQL>` and `<item:pipeline:PL_Child>`. Fill
 `resolutions.template.json` and re-run with `--resolutions file.json`. `LinkedServiceToConnectionId` is
 Microsoft's documented upgrader resolution type; `ItemToId` (`"pipeline:Name"`, `"notebook:Name"`,
-`"dataflow:Name"`, `"connection:invoke-pipeline"`) and `WorkspaceId` (`"*"`) are this tool's own.
+`"dataflow:Name"`, `"connection:invoke-pipeline"`) and `WorkspaceId` (`"*"`) are this tool's own, and so is `ConfigValue`
+(`"database:<linked service>"`, a plain name, never a GUID or a connection string).
+
+### Filled from Fabric instead of typed (2026-11-23)
+
+`project/autoresolve.py` reads the chosen workspace's items and the tenant's connections once and fills every open binding that has
+**exactly one match it can check**. The API's Convert stage runs it **before** converting, on the ids the previous conversion left open, so the conversion runs once (2026-11-25; it used to convert, fill, then convert again); after converting it fills only what that conversion newly left open (a first conversion, a changed source) and converts once more only then (so Deploy, which converts again, also picks up what it just created). `adf2fabric auto-resolve --project P
+--workspace W [--account A] [--apply]` does the same from the CLI (a dry run without `--apply`).
+
+| Open binding | Filled with | Left for a person when |
+|---|---|---|
+| `notebook:` / `sparkjob:` / `dataflow:` the tool generates | the id recorded on its workload when it created it in this workspace (`artifact.fabric_item_ids`), if still there | not created yet (Deploy creates it); a same-name item it did not create is **not** bound by name: Check / Bind on the Deploy step compares the code and a person accepts it |
+| `notebook:` / `sparkjob:` / `dataflow:` / `lakehouse:` it does not generate | the only item of that type with exactly that name | none or several have the name |
+| `connection:invoke-pipeline` | the only `FabricDataPipelines` connection | none or several |
+| `connection:web:<host>` | the only `WebForPipeline` connection whose base URL has that host (the only type that runs a Web activity, live 2026-11-19) | none or several |
+| `connection:sqlpool:<pool>` | the only `SQL` connection whose database is that pool | none or several |
+| `pipeline:<child>` (Invoke pipeline) | the pipeline with that name already in the workspace (the one Deploy updates by that name) | the child is not deployed yet: Deploy creates it first and fills the id in |
+| `database:<linked service>` (Script) | the database part of the SQL connection bound to that linked service (Fabric shows the path as `server;database`) | no connection bound yet, or it names no database |
+
+A Script's database is also taken, without Fabric, from the linked service's own `database` property when it states one outright; a
+connection string is still never read. Each filled entry carries `found` (how it was found), shown on the Convert step's *Things you need
+to set*; binding something else by hand replaces it and drops the note. Nothing in Fabric is created or changed, a failed read fills
+nothing, and two candidates are never chosen between. Not covered: connections that belong to a linked service (the Connect step already
+reuses the one existing connection with the same type and address), connections that need a secret, gateways.
 
 ## What validation does and does not prove
 
@@ -264,3 +287,5 @@ difference to test once). Text around or between interpolations is still a manua
 * Trigger-to-pipeline parameter mappings are not in the semantic record.
 * Copy incompatible-row redirection and session log, Delete logging and Script logging must be re-created (undocumented Fabric structure); the Copy activity log itself is carried (above).
 * Output field names of Copy, Script and InvokePipeline that downstream expressions read are flagged for verification.
+
+**Child pipelines and "ready to run" (2026-11-25).** A parent's only open id being a child pipeline of the same migration no longer makes it "not ready to run": Deploy deploys the child first and fills the id in (`conversion/engine.py`). `PL_Rig_Orchestrator` read "not ready" although it ran and matched ADF. When the child is already in the chosen workspace, Convert records its real id (`project/autoresolve.py`).

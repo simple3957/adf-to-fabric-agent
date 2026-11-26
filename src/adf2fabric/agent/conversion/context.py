@@ -9,6 +9,8 @@ the persisted :class:`ActivityConversion`; nothing is inferred from "JSON was pr
 
 from __future__ import annotations
 
+import re
+
 import copy
 import json
 from dataclasses import dataclass, field
@@ -72,6 +74,10 @@ def gateway_need(ir_name: Optional[str], kind: Optional[str]) -> Optional[str]:
 # --- resolutions (token -> real id) ------------------------------------------------------------------
 
 
+# a database or similar name: letters, digits and _ - . $ and spaces only, so nothing that could carry a connection string or a secret
+CONFIG_VALUE = re.compile(r"^[A-Za-z0-9_\-. $]{1,128}$")
+
+
 class Resolutions:
     """Optional id bindings supplied by the user.
 
@@ -81,11 +87,14 @@ class Resolutions:
 
     * ``ItemToId``      key ``"<kind>:<name>"`` (kind: pipeline|notebook|dataflow|sparkjob|connection)
     * ``WorkspaceId``   key ``"*"``
+    * ``ConfigValue``   key ``"database:<linked service>"``: a non-secret setting the activity needs (the database a Script runs in),
+      read from the bound Fabric connection by ``project/autoresolve.py`` (2026-11-23). Plain text, never a GUID.
     """
 
     def __init__(self, entries: Optional[list[dict]] = None):
         self.connections: dict[str, str] = {}
         self.items: dict[str, str] = {}
+        self.values: dict[str, str] = {}
         self.workspace: Optional[str] = None
         self.problems: list[str] = []
         for i, e in enumerate(entries or []):
@@ -93,6 +102,12 @@ class Resolutions:
                 self.problems.append(f"entry {i}: expected an object with type, key and value")
                 continue
             t, key, value = e["type"], str(e["key"]), str(e["value"])
+            if t == "ConfigValue":
+                if CONFIG_VALUE.match(value):
+                    self.values[key.lower()] = value
+                else:
+                    self.problems.append(f"entry {i} (ConfigValue '{key}'): not a plain name; ignored")
+                continue
             if not _GUID.match(value):
                 self.problems.append(f"entry {i} ({t} '{key}'): '{value}' is not a GUID; ignored")
                 continue

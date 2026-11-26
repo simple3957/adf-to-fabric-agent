@@ -320,7 +320,7 @@
       ],
       "fabric_activities": [
         {
-          "type": "AzureFunction",
+          "type": "AzureFunctionActivity",
           "name": "Functions",
           "docs": "https://learn.microsoft.com/en-us/fabric/data-factory/functions-activity"
         }
@@ -364,7 +364,7 @@
             {
               "when": "linked service present",
               "fabric": [
-                "AzureFunction"
+                "AzureFunctionActivity"
               ],
               "status": "converted",
               "how": "method, functionName, headers, body carried; the function key belongs to the connection",
@@ -6452,7 +6452,7 @@
         "inferred_type_properties": [],
         "docs": "https://learn.microsoft.com/en-us/fabric/data-factory/webhook-activity"
       },
-      "AzureFunction": {
+      "AzureFunctionActivity": {
         "required": [
           "method",
           "functionName"

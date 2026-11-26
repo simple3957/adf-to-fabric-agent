@@ -181,7 +181,8 @@ def test_a_scope_that_leaves_out_a_pipeline_the_chosen_one_calls_is_a_conflict()
 
 def test_the_default_consultation_asks_the_main_points_only():
     assert B.ESSENTIAL == {"scope.mode", "scope.pipelines", "connections.tenancy", "connections.credentials", "connections.vault_url",
-                           "storage.route", "storage.lakehouse", "compute.engine", "compute.paths", "pipelines.unsupported", "validation.depth"}
+                           "storage.route", "storage.lakehouse", "compute.engine", "compute.paths", "compute.options", "pipelines.unsupported",
+                           "validation.depth"}
     assert B.ESSENTIAL <= {q.id for q in B.QUESTIONS}
     # these have a safe default and are asked only in the full consultation
     assert not B.ESSENTIAL & {"pipelines.reconstruct", "pipelines.triggers", "scope.approach", "context.owner", "target.git"}
@@ -223,3 +224,21 @@ def test_the_settings_carry_where_secrets_come_from_and_the_tenancy():
     assert (plain.secrets_from, plain.key_vault_url, plain.cross_tenant) == ("person", None, False)
 
 
+
+
+def test_conversion_options_are_asked_only_for_translated_scripts_and_recommended_on():
+    """The per-project switch for model-proposed conversion options (2026-11-23): asked when there is a data flow, U-SQL or SSIS activity."""
+    assert "compute.options" not in ids(facts())
+    f = facts(activities={"Copy": 3, "DataLakeAnalyticsU-SQL": 1, "ExecuteSSISPackage": 2})
+    rs = B.resolve(f, {})
+    assert get(rs, "compute.options").value == "on" and B.settings_from(f, rs).model_options is True
+    assert B.settings_from(f, B.resolve(f, {"compute.options": "off"})).model_options is False
+
+
+def test_the_storage_path_answer_reaches_the_settings_generation_reads():
+    """compute.paths was asked but never read by notebook generation until 2026-11-25; the settings now carry the answer as given."""
+    f = facts(activities={"DatabricksNotebook": 2}, notebooks_with_storage_paths=2)
+    direct = B.settings_from(f, B.resolve(f, {"compute.engine": "fabric", "compute.paths": "direct"}))
+    routed = B.settings_from(f, B.resolve(f, {"compute.engine": "fabric", "compute.paths": "shortcuts"}))
+    assert direct.notebook_paths == "direct" and routed.notebook_paths == "shortcuts"
+    assert B.settings_from(f, B.resolve(f, {"compute.engine": "keep"})).notebook_paths is None  # not asked: no answer to follow

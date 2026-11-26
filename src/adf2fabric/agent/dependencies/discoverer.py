@@ -41,6 +41,20 @@ def discover_dependencies(store: ProjectStore, project_id: str, check_providers:
     if requested:
         first = build_inventory(d, manifest, now=now)
         checks = access.run_checks(first.dependencies, requested, tokens, transport, connector, now)
-    inv = build_inventory(d, manifest, checks, requested, now, previous)
+    inv = build_inventory(d, manifest, checks, requested, now, previous, not_needed=_not_needed(store, project_id))
     store.save_dependency_inventory(project_id, inv, render_report(inv))
     return inv
+
+
+def _not_needed(store: ProjectStore, project_id: str) -> dict[str, str]:
+    """Linked services the last conversion of this source no longer needs (their activities became items the tool creates, or nothing uses
+    them), with why. Empty before a conversion: then the inventory says what the source alone implies."""
+    if not store.has_conversion(project_id):
+        return {}
+    try:
+        from adf2fabric.connections.needs import needs
+
+        found = needs(store, project_id) or {}
+    except Exception:  # noqa: BLE001 - without an answer nothing is marked resolved
+        return {}
+    return {k: n.reason for k, n in found.items() if not n.needed and n.source == "conversion" and n.reason}

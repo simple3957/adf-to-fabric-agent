@@ -13,8 +13,11 @@ Azure Data Lake Analytics is retired, but the *script* an ADF U-SQL activity run
 * ``OUTPUT @rs TO <path> USING Outputters.Csv|Tsv|Text(...)``  -> one file at the path (U-SQL writes a file; Spark writes a folder, so
   the part file is moved).
 
-Anything else (``PROCESS`` / ``REDUCE`` / ``COMBINE``, user-defined operators and assemblies, ``CREATE TABLE``, window functions,
-``UNION``, DateTime arithmetic, ...) is named and left as a cell that raises, never guessed. Paths in a U-SQL script are relative to the
+Window functions (``ROW_NUMBER``, ``RANK``, ``DENSE_RANK``, aggregates ``OVER``) and ``UNION [ALL]`` are translated too (2026-11-18).
+Anything else (``PROCESS`` / ``REDUCE`` / ``COMBINE`` / ``APPLY``, user-defined operators, extractors and outputters, ``REFERENCE
+ASSEMBLY`` and code-behind C#, C# methods beyond the string ones above (``DateTime.ParseExact``, ``Regex``, ``Split``...), casts,
+``CREATE TABLE``, ``DISTRIBUTED BY`` / ``PARTITIONED BY``, DateTime arithmetic, ...) is named and left as a cell that raises, never guessed;
+no Python UDF is generated. Paths in a U-SQL script are relative to the
 account's default store, which is not part of the ADF source: they are read from the root the caller names (the script's own storage
 container) and that assumption is a review finding.
 """
@@ -27,6 +30,7 @@ from dataclasses import dataclass, field
 from typing import Any, Optional
 
 from adf2fabric.agent.workloads.dataflow import _code_cell, _var
+from adf2fabric.agent.workloads.steps import Step
 
 NOTEBOOK_FORMATS = ("csv", "tsv", "text")
 _TYPES = {"string": ("StringType()", "string"), "int": ("IntegerType()", "num"), "long": ("LongType()", "num"),
@@ -478,6 +482,8 @@ class Translation:
     writes: list[str] = field(default_factory=list)
     drafted: list[str] = field(default_factory=list)  # statement keys whose code is a model draft a person accepted (assist/script_steps.py)
     context: dict[str, dict] = field(default_factory=dict)  # statement key -> {"text": the statement, "rowsets": {python DataFrame name: [columns]}}
+    steps: list[Step] = field(default_factory=list)  # every statement in order, for the conversion options and their trial (steps.py)
+    last_schema: Optional[str] = None  # the StructType code of the last EXTRACT (read by translate for its step)
 
 
 _KW = ("from", "where", "group", "having", "order", "fetch", "inner", "left", "right", "full", "cross", "join", "union", "on", "using")
@@ -600,6 +606,7 @@ def _extract(name: str, toks: list[Tok], ctx: Ctx, tr: Translation) -> tuple[str
     path = _path(toks[f + 1:u], ctx)
     tr.reads.append(path)
     schema = "StructType([" + ", ".join(fields) + "])"
+    tr.last_schema = schema
     tr.notes.append("empty fields: Spark reads them as null, U-SQL reads an empty string for a string column; check")
     return (f"{_var(name)} = (spark.read{_reader(fmt, opts)}\n    .schema({schema})\n    .csv({path}))\n"), cols
 
@@ -816,6 +823,15 @@ def _output(toks: list[Tok], env: dict[str, dict], ctx: Ctx, tr: Translation) ->
             "notebookutils.fs.mv(_part, _out)\nnotebookutils.fs.rm(_tmp, True)\n")
 
 
+def _chosen_code(key: str, chosen: dict, tr: Translation) -> str:
+    """The cell code of a conversion option a person chose over the fixed rules' translation (agent/assist/options.py)."""
+    tr.drafted.append(key)
+    tr.notes.append(f"statement {key} runs a conversion option chosen over the fixed rules by {chosen.get('accepted_by') or '?'}: review it")
+    return (f"# [adf2fabric] CHOSEN OPTION: statement {key} runs {chosen.get('source') or 'model'}-written code a person chose over the fixed "
+            f"rules ({chosen.get('accepted_by') or '?'}, {chosen.get('accepted_at') or '?'}; trial in Fabric: {chosen.get('trial') or 'none'}).\n"
+            + chosen["code"].rstrip() + "\n")
+
+
 def translate(script: str, root: str, drafts: Optional[dict[str, dict]] = None) -> Translation:
     """The notebook for a U-SQL script. ``root``: the storage root (``abfss://<container>@<account>.dfs.core.windows.net/``) its
     paths are read from. ``drafts``: statement key (``@rowset`` or ``OUTPUT#n``) -> an accepted model draft (``code``, ``accepted_by``,
@@ -881,15 +897,24 @@ def translate(script: str, root: str, drafts: Optional[dict[str, dict]] = None) 
                 name, body = toks[0].text, toks[2:]
                 head = body[0].text.lower() if body else ""
                 if head == "extract":
+                    tr.last_schema = None
                     code, cols = _extract(name, body[1:], ctx, tr)
+                    tr.steps.append(Step(key, "source", _var(name), schema=tr.last_schema, rule_code=code, text=text))
                 elif head == "select":
                     code, cols = _select(name, body[1:], env, ctx, tr)
+                    step = Step(key, "transform", _var(name), rule_code=code, text=text)
+                    chosen = (drafts or {}).get(key)
+                    if chosen and chosen.get("code") and chosen.get("over_rules"):  # a conversion option a person chose over the rules
+                        step.chosen = True
+                        code = _chosen_code(key, chosen, tr)
+                    tr.steps.append(step)
                 else:
                     raise Untranslated(f"{(body[0].text if body else '?').upper()} (not translated)")
                 env[name] = cols
             elif toks[0].text.lower() == "output":
                 name = None
                 code = _output(toks[1:], env, ctx, tr)
+                tr.steps.append(Step(key, "sink", text=text, rule_code=code))
             else:
                 raise Untranslated(f"{toks[0].text.upper()} (not translated)")
         except (Untranslated, KeyError, IndexError, StopIteration) as exc:
@@ -906,7 +931,12 @@ def translate(script: str, root: str, drafts: Optional[dict[str, dict]] = None) 
                 tr.untranslated.append(f"{key}: {why}")
                 code = (f"# [adf2fabric] this statement is not translated by the fixed rules: {why}.\n# {text[:200]!r}\n"
                         f"raise NotImplementedError({f'U-SQL statement not translated: {why}'!r})\n")
-            if toks and toks[0].kind == "par" and len(toks) > 2 and toks[1].text == "=":
+            is_set = bool(toks) and toks[0].kind == "par" and len(toks) > 2 and toks[1].text == "="
+            head = toks[2].text.lower() if is_set and len(toks) > 2 else ""
+            role = "source" if head == "extract" else "sink" if key.upper().startswith("OUTPUT") else "transform"
+            tr.steps.append(Step(key, role, _var(toks[0].text) if is_set else None, why=why, text=text,
+                                 rule_code=None, chosen=bool(draft and draft.get("code"))))
+            if is_set:
                 env.setdefault(toks[0].text, {})
         tr.cells.append(_code_cell(code))
     tr.notes = list(dict.fromkeys(tr.notes + ctx.notes))

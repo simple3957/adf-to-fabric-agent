@@ -59,3 +59,13 @@ missing_credential, missing_dependency, not_configured, error. SQL logins are no
 
 Network probes run from this machine, so a host reached through a self-hosted runtime may show `unreachable` here and still
 work in ADF. Storage accounts and SQL servers that come from connection strings are not known (those are never read).
+
+## Refreshed after conversion (2026-11-25)
+
+The inventory is built from the ADF source, so before conversion a linked service whose activities the tool replaces (a U-SQL script, a
+Databricks job, an HDInsight Spark job turned into notebooks or Spark job definitions) still looks like something to connect, and a retired one
+(Data Lake Analytics) blocks its pipelines. Once a conversion of the same source exists, the inventory asks the Connect step's question too
+(`connections/needs.py`: is a Fabric connection still needed?). A linked service the conversion no longer needs becomes
+`resolved_by_conversion`: it stays in the inventory, its summary says why and what it was flagged as from the source alone, and it blocks
+nothing. The Convert stage (API and CLI) rebuilds the inventory after every conversion, so the Review step's *Waves & order* stay current. On the
+UI-test project this cleared the one blocking item (`ADLA_Retired`, which kept `PL_USQL_Test` "waiting") and marked 5 linked services resolved.

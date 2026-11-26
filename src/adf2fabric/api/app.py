@@ -850,7 +850,141 @@ def create_app(settings: Optional[Settings] = None, live: Optional[Container] = 
         target.write_text(body.text, encoding="utf-8")
         ctx.audit("workloads.code_supplied", "ok", resource="project", resource_id=slug, kind=w.kind.value, lines=body.text.count("\n") + 1)
         return {"saved": True, "name": w.name, "kind": w.kind.value, "lines": body.text.count("\n") + 1,
-                "next": "Generate the Fabric notebooks again (Review > Compute): the file is translated, then approved on the Deploy step."}
+                "next": "Generate the Fabric notebooks again (Convert > Translate the code): the file is translated, then approved on the Deploy step."}
+
+    # ---- conversion options: several ways to write each translated step, tested in Fabric, a person chooses (agent/assist/options.py) ----
+    _OPTION_KINDS = {"adf_usql": "usql", "adf_ssis": "ssis", "adf_dataflow": "dataflow"}
+
+    def _option_target(ctx: Ctx, slug: str, ref: str):
+        """(workload, kind, item, script) for an options handle; 404 when it is not a translated workload with a copy of its script."""
+        from adf2fabric.agent.assist import dataflow_steps, script_steps
+
+        m = ctx.c.store.load_workload_manifest(slug) if ctx.c.store.has_workload_manifest(slug) else None
+        w = next((x for x in (m.workloads if m else []) if views.code_ref(x.id) == ref and x.kind.value in _OPTION_KINDS), None)
+        if w is None:
+            raise HTTPException(404, "No data flow, U-SQL script or SSIS package with that handle.")
+        kind = _OPTION_KINDS[w.kind.value]
+        pdir = ctx.c.store.project_dir(slug)
+        item = w.name if kind == "dataflow" else w.source_item
+        try:
+            script = dataflow_steps.script_of(pdir, item) if kind == "dataflow" else (script_steps.cached_script(pdir, kind, item) or "")
+        except Exception:  # noqa: BLE001
+            script = ""
+        if not script:
+            raise HTTPException(409, "There is no copy of its script yet: generate the notebooks (Convert > Translate the code) or supply the file (Review > Compute).")
+        return w, kind, item, script
+
+    @app.get("/projects/{pid}/workloads/options")
+    def workload_options(pid: str, ctx: Ctx = Depends(), _: Principal = need(P.reports_view)):
+        """For each data flow, U-SQL script and SSIS package: its steps, their options (code a person reads before choosing), the trial verdicts
+        and ranking, and what was chosen. Whether the model may be asked follows the project's Consult answer."""
+        from adf2fabric.agent.assist import model as M
+        from adf2fabric.agent.assist import options as O
+
+        slug = ctx.project(pid)
+        m = ctx.c.store.load_workload_manifest(slug) if ctx.c.store.has_workload_manifest(slug) else None
+        out = []
+        for w in (m.workloads if m else []):
+            if w.kind.value not in _OPTION_KINDS:
+                continue
+            kind = _OPTION_KINDS[w.kind.value]
+            item = w.name if kind == "dataflow" else w.source_item
+            data = O.load(ctx.c.store.project_dir(slug), kind, item) or {}
+            steps = []
+            for key, e in (data.get("steps") or {}).items():
+                ranking = e.get("ranking") or O.rank(e)
+                steps.append({"key": key, "role": e.get("role"), "why": e.get("why") or "", "chosen": e.get("chosen"),
+                              "input_error": (e.get("trial") or {}).get("input_error"),
+                              "ranking": [{k: r.get(k) for k in ("id", "verdict", "rows", "seconds")} for r in ranking],
+                              "options": [{"id": o["id"], "source": o.get("source"), "approach": o.get("approach"), "code": (o.get("code") or "")[:20_000],
+                                           "flags": [f["detail"] for f in o.get("flags", [])], "notes": (o.get("notes") or [])[:5],
+                                           "confidence": o.get("confidence")} for o in e.get("options") or []]})
+            out.append({"ref": views.code_ref(w.id), "name": views.workload_label(w), "kind": kind, "steps": steps,
+                        "tested": any((e.get("trial") or {}).get("results") for e in (data.get("steps") or {}).values())})
+        return {"model_on": M.enabled_for(ctx.c.store, slug), "items": out}
+
+    @app.post("/projects/{pid}/workloads/options/propose", status_code=202)
+    def workload_options_propose(pid: str, body: S.OptionsBody, ctx: Ctx = Depends(), _: Principal = need(P.plans_generate)):
+        """Ask the model for options for every step (the script or package is sent to it; secrets are not stored in it). Needs the model
+        switched on for the project (Consult) and confirm."""
+        from adf2fabric.agent.assist import model as M
+        from adf2fabric.agent.assist import options as O
+
+        slug = ctx.project(pid)
+        if not body.confirm:
+            raise HTTPException(422, "Asking for options sends the script to the model. Confirm it (confirm: true).")
+        if not M.enabled_for(ctx.c.store, slug):
+            raise HTTPException(409, "The model is off for this project: answer 'Yes' to the conversion options question in Consult.")
+        w, kind, item, script = _option_target(ctx, slug, body.ref)
+        pdir = ctx.c.store.project_dir(slug)
+
+        def work(log):
+            O.propose(pdir, kind, item, script, allowed=True, log=log)
+            return {"message": f"Options written for {views.workload_label(w)}."}
+
+        ctx.audit("options.propose", resource="project", resource_id=slug, workload=views.workload_label(w)[:80])
+        return ctx.c.jobs.submit("options", slug, work, org=ctx.principal.org, owner=ctx.principal.id).public()
+
+    @app.post("/projects/{pid}/workloads/options/trial", status_code=202)
+    def workload_options_trial(pid: str, body: S.OptionsBody, ctx: Ctx = Depends(), _: Principal = need(P.migration_execute)):
+        """Run every option in Fabric on generated rows (no client data) and rank them. Creates or updates the notebook
+        'adf2fabric_option_trials' in the chosen workspace and runs it, so it needs confirm; the results go to the project's lakehouse."""
+        from adf2fabric.agent.assist import options as O
+        from adf2fabric.agent.assist import trial as T
+        from adf2fabric.agent.deployment.fabric_deploy import FabricClient
+        from adf2fabric.project import bindings as B
+
+        slug = ctx.project(pid)
+        if not body.confirm:
+            raise HTTPException(422, "A trial creates (or updates) a notebook in the Fabric workspace and runs it. Confirm it (confirm: true).")
+        ws = ctx.session.destination.get("workspace_id")
+        if not ws:
+            raise HTTPException(422, "Choose the Fabric workspace in Connections first.")
+        ctx.grant("workspaces", ws, "workspace")
+        w, kind, item, script = _option_target(ctx, slug, body.ref)
+        pdir = ctx.c.store.project_dir(slug)
+        data = O.load(pdir, kind, item)
+        if data is None or data.get("script_sha256") != O.script_hash(script):
+            raise HTTPException(409, "Ask for the options first (the script changed since, or there are none).")
+        lakehouse = next((i["value"] for i in B.open_items(ctx.c.store, slug, ws) if i["kind"] == "lakehouse" and i.get("value")), None)
+        if not lakehouse:
+            try:
+                found = list(ctx.c.fabric(ctx.session).items(ws, "Lakehouse"))
+            except Exception:  # noqa: BLE001
+                found = []
+            if len(found) != 1:
+                raise HTTPException(409, f"The trial writes its results to a lakehouse: the workspace has {len(found)} and none is bound to the project.")
+            lakehouse = str(found[0]["id"]).lower()
+        session = ctx.session
+
+        def work(log):
+            out = T.run(FabricClient(ctx.c.fabric_token(session)), ws, lakehouse, kind, item, data, O.steps(kind, script), O.params(kind, script),
+                        apply=True, storage_token=lambda: ctx.c.storage_token(session, "destination"), log=log)
+            O.record_trial(pdir, kind, item, out)
+            return {"message": f"Options of {views.workload_label(w)} tested in Fabric."}
+
+        ctx.audit("options.trial", resource="project", resource_id=slug, workload=views.workload_label(w)[:80], workspace=ws)
+        return ctx.c.jobs.submit("options_trial", slug, work, org=ctx.principal.org, owner=ctx.principal.id).public()
+
+    @app.post("/projects/{pid}/workloads/options/choose")
+    def workload_options_choose(pid: str, body: S.OptionChooseBody, ctx: Ctx = Depends(),
+                                _: Principal = need(P.provision_approve)):
+        """Choose one option for a step after reading it, as the signed-in person. The next generate uses it; a failed or different result
+        cannot be chosen."""
+        from adf2fabric.agent.assist import options as O
+
+        slug = ctx.project(pid)
+        if not body.confirm:
+            raise HTTPException(422, "Choosing records you as accepting this code. Confirm it (confirm: true) after reading it.")
+        w, kind, item, script = _option_target(ctx, slug, body.ref)
+        try:
+            entry = O.choose(ctx.c.store.project_dir(slug), kind, item, script, body.step, body.option, ctx.principal.id,
+                             dataflow=item if kind == "dataflow" else "")
+        except O.OptionsError as exc:
+            ctx.audit("options.choose", "refused", resource="project", resource_id=slug, step=body.step[:80], option=body.option)
+            raise HTTPException(409, str(exc)) from None
+        ctx.audit("options.choose", resource="project", resource_id=slug, step=body.step[:80], option=body.option)
+        return {"chosen": entry["chosen"], "next": "Generate the notebooks again (Convert > Translate the code) to use it; it is approved on the Deploy step as usual."}
 
     @app.post("/projects/{pid}/workloads/approve")
     def workloads_approve(pid: str, body: S.WorkloadApproveBody, ctx: Ctx = Depends(), _: Principal = need(P.provision_approve)):

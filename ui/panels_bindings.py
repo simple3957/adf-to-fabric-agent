@@ -33,8 +33,9 @@ def section(api: ApiClient, pid: str, unbound: list[str]) -> None:
         st.success(done)
     generated = {n["name"] for n in (read(api, "workload_notebooks", pid) or {}).get("items") or [] if n.get("generated")}
     st.markdown(f"#### Things you need to set · {len(open_)} open" + (f" · {len(items) - len(open_)} set" if len(items) > len(open_) else ""))
-    st.caption("These ids only exist once the item is in Fabric. A notebook the tool generated is created by Deploy and bound on the next Convert: "
-               "nothing to do here. For anything else, pick it from the list (read live from your workspace) or paste its id.")
+    st.caption("These ids only exist once the item is in Fabric. Convert reads the chosen workspace and fills every one it can match for sure "
+               "(an item the tool created, the only item or connection of that name or address); a notebook the tool generated is created by "
+               "Deploy and bound on the next Convert. Only what is left needs you: pick it from the list (read live) or paste its id.")
     if got.get("fabric_note") and open_:
         st.info(got["fabric_note"])
     for i in items:
@@ -44,7 +45,9 @@ def section(api: ApiClient, pid: str, unbound: list[str]) -> None:
                 st.caption(i["detail"])
             if i.get("needed_by"):
                 st.caption("Needed by: " + ", ".join(f"`{n}`" for n in i["needed_by"]))
-            if i["bound"]:
+            if i["bound"] and i.get("found"):  # filled by the tool from what it read in Fabric (project/autoresolve.py); a person may change it
+                st.success(f"Found in Fabric by the tool: {i['found']}. Used by the last conversion.")
+            elif i["bound"]:
                 st.success("Set and used by the last conversion.")
             elif i.get("value"):
                 st.info("Saved. Convert again to use it.")

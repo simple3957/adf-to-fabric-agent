@@ -10,7 +10,7 @@ recommendation and the reason. `brief.ESSENTIAL` lists them, and each is asked o
 | What moves | `scope.mode`, `scope.pipelines` |
 | How Fabric reaches the data | `connections.tenancy` (same tenant or different tenants), `connections.credentials` (where secrets come from), `connections.vault_url` |
 | How pipelines reach files | `storage.route`, `storage.lakehouse` |
-| Where notebooks run | `compute.engine`, `compute.paths` |
+| Where notebooks run | `compute.engine`, `compute.paths` (*direct* keeps the generated notebooks' storage paths: Convert's *Translate the code* then does not route them through OneLake shortcuts, 2026-11-25) |
 | What has no Fabric equivalent | `pipelines.unsupported` |
 | How far to prove it | `validation.depth` |
 

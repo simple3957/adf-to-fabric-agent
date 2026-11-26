@@ -137,7 +137,7 @@ Checked against the API routes and the CLI on 2026-10-29. Everything the API exp
 
 | Feature | CLI | Why it matters for "everything intact" |
 |---|---|---|
-| Generate Spark notebooks and jobs (fetching their code), and record a run | `workloads-generate`, `workloads-record-run` | The UI assesses them (Review > Compute), approves what was generated and creates approved notebooks on Deploy (since 2026-11-16), and binds a notebook already in the workspace to its generated notebook (Check / Bind; see [workload-migration.md](workload-migration.md)) |
+| Generate Spark notebooks and jobs (fetching their code), and record a run | `workloads-generate`, `workloads-record-run` | The UI assesses them (Review > Compute), generates them (Convert, *Translate the code*), approves what was generated and creates approved notebooks on Deploy (since 2026-11-16), and binds a notebook already in the workspace to its generated notebook (Check / Bind; see [workload-migration.md](workload-migration.md)) |
 | Deploy proposed Spark pools and environments | `compute-deploy` | Review shows the proposals; creating them is CLI |
 | Storage map, OneLake shortcuts | `storage-map`, `create-shortcut` | Needed before Convert can repoint storage |
 | Notebook deploy, Git commit | `deploy-notebook`, `git-commit` | Notebooks are not deployed by Deploy |
@@ -210,12 +210,22 @@ Provisioning has created a Spark pool and an environment live (workspace `Practi
   check", or "Not everything is converted: 1 blocked, 2 need manual work (of N activities)" (also when a pipeline is not structurally valid).
 * **Compare latest runs** (read-only: nothing is started) is on the Deploy step at all times; it sat inside the package section, hidden until a
   package had been built.
-* **Review > Compute** *Read the code with my Azure sign-in* now covers U-SQL scripts and HDInsight Python files as well as Databricks notebooks
+* **Convert > Translate the code** (was Review > Compute until 2026-11-25) *Read the code with my Azure sign-in* now covers U-SQL scripts and HDInsight Python files as well as Databricks notebooks
   (workload-migration.md).
 * **Consult shows "Nothing saved"** when the facts a saved brief was agreed on changed (here: U-SQL stopped being an activity with no Fabric
   equivalent, so that question no longer applies). The saved choices are not followed until they are saved again; one save on the Consult step.
 * **Review > Compute: Supply the file.** An SSIS package or U-SQL script the tool could not read (not in storage it can reach, no sign-in that can read it)
   gets an uploader (`POST /projects/{id}/workloads/code`, permission `plans:generate`, audited as `workloads.code_supplied`, confirmed, a package must be a valid
-  `.dtsx`); the file is kept under `workloads/code/` and the next *Generate* translates it. Views name the workload by its short name only: the compute view
+  `.dtsx`); the file is kept under `workloads/code/` and the next *Generate* (Convert step) translates it. Views name the workload by its short name only: the compute view
   showed a Windows package path whole until 2026-11-18 (it split on `/` only).
 * **Convert: "waiting", not "blocked" (2026-11-19).** An activity that only waits for a notebook or Spark job definition the tool generates (Deploy creates it, the next Convert binds it: the `*_pending` codes in `connections/needs.PENDING_CODES`) is counted in `waiting` (`api/stages.conversion_summary`, also per pipeline) and shown as "waiting for Deploy" / "waiting for its notebook", not as blocked. The record's status stays `blocked` (the placeholder is a Fail until bound), so validation and the report are unchanged. Review > Compute also offers *Assess Spark workloads* when there is no Spark compute plan, so a project with only SSIS packages or U-SQL scripts can generate their notebooks.
+* **Convert: ids found in Fabric (2026-11-23).** After converting with a workspace chosen, the Convert stage reads that workspace and the tenant's connections and fills every open id with exactly one checkable match (`project/autoresolve.py`, [conversion.md](conversion.md#filled-from-fabric-instead-of-typed-2026-11-23)), then converts once more. *Things you need to set* marks such an item "Found in Fabric by the tool: <how>"; the job log lists what is still open and why. Choosing another one by hand replaces it.
+* **Convert > Translate the code: Conversion options (2026-11-23; on Review > Compute until 2026-11-25).** For each data flow, U-SQL script and SSIS package: *Ask the model for options* (only when the project's Consult answer allows the model), *Test them in Fabric* (creates or updates the notebook `adf2fabric_option_trials` and runs every option on generated rows; results in the lakehouse), the ranking per step, each option's code and flags, and *Choose* (records the person; the next Generate uses it). See [workload-migration.md](workload-migration.md#conversion-options-several-versions-of-each-step-tested-in-fabric-a-person-chooses-2026-11-23).
+* **Generate and Conversion options moved from Review to Convert (2026-11-25).** Review > Compute is read-only again: it assesses the
+  workloads, lists them and takes a file the tool could not read (*Supply the file*). Generating the Fabric notebooks, Spark jobs and
+  Environments, and the conversion options (ask the model, test in Fabric, choose), are now the first part of the Convert step
+  (*1. Translate the code*, `panels_ext.code_translation`), before *2. Convert the pipelines*. Generation needs what is decided after
+  Review: Consult says whether a model may propose options and whether the notebooks keep their direct storage paths (`compute.paths`),
+  and Plan target gives the lakehouse whose OneLake shortcuts the notebooks read through. Generated from Review, notebooks kept their
+  original paths and had to be generated again. When Consult agreed `compute.paths = direct`, generation does not route the paths through
+  shortcuts and says so in a note (`brief.Settings.notebook_paths`, `api/stages._workloads`).
