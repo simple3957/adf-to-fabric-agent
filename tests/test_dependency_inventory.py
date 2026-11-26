@@ -302,3 +302,23 @@ def test_blocking_dependency_propagates_to_callers_in_order(tmp_path):
     _, d = _estate(tmp_path, files)
     po = {o.pipeline: o for o in build_inventory(d, _manifest(), now=NOW).pipeline_order}
     assert not po["Leaf"].ready and not po["Top"].ready and po["Top"].blocked_by == []
+
+
+def test_a_linked_service_the_conversion_no_longer_needs_stops_blocking_and_keeps_its_history():
+    """2026-11-25 (the user's suggestion: refresh the map after conversion): a U-SQL pipeline waited for its retired Data Lake Analytics
+    linked service although its script runs as a Fabric notebook. With the conversion's answer it is resolved, not deleted."""
+    from tests.conversion_support import linked_service, semantic
+    from tests.test_parser_pipelines import act, pipe, ref
+
+    u = act("Run", "DataLakeAnalyticsU-SQL", {"scriptPath": "c/s.usql", "scriptLinkedService": ref("LinkedService", "LS_Lake")},
+            linkedServiceName=ref("LinkedService", "LS_ADLA"))
+    d = semantic([pipe(u, name="PL_U")], linked_services=[linked_service("LS_ADLA", "AzureDataLakeAnalytics", {"accountName": "a"}),
+                                                       linked_service("LS_Lake", "AzureBlobFS", {"url": "https://x.dfs.core.windows.net"})])
+    before = build_inventory(d, now=NOW)
+    adla = next(x for x in before.dependencies if x.type is T.linked_service and x.name == "LS_ADLA")
+    assert adla.migration.blocks and not next(o for o in before.pipeline_order if o.pipeline == "PL_U").ready
+    after = build_inventory(d, now=NOW, not_needed={"ls_adla": "No Fabric connection is needed: Run became a Fabric notebook."})
+    adla = next(x for x in after.dependencies if x.type is T.linked_service and x.name == "LS_ADLA")
+    assert adla.migration.category.value == "resolved_by_conversion" and not adla.migration.blocks
+    assert "became a Fabric notebook" in adla.migration.summary and "From the source alone" in adla.migration.summary
+    assert next(o for o in after.pipeline_order if o.pipeline == "PL_U").ready and after.summary.blocking == 0

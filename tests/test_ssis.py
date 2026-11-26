@@ -265,3 +265,14 @@ def test_an_assignment_names_its_variable():
     assert X.assignment('@[User::n] = 1 + 2', ENV) == ("v_n", "(1 + 2)")
     with pytest.raises(X.Untranslated, match="not '@\\[User::name\\] = expression'"):
         X.assignment("1 + 2", ENV)
+
+
+def test_aggregate_minimum_and_maximum_follow_microsofts_numbers():
+    """AggregationType: Minimum is 6 and Maximum is 7 (Microsoft, transformation custom properties). The translator had them swapped until
+    2026-11-24; a model asked for another version of the step pointed at the aggregate, and the numbers were checked against the docs."""
+    xml = (Path(__file__).parent / "fixtures" / "ssis" / "orders_etl.dtsx").read_text(encoding="utf-8-sig")
+    big = 'Columns[Total]</property><property dataType="System.String" name="AggregationType">4</property>'
+    assert big in xml
+    code = lambda x: "".join("".join(c["source"]) for c in ssis.translate(x).cells)  # noqa: E731
+    assert "F.min(F.col('Total')).alias('BigTotal')" in code(xml.replace(big, big.replace(">4<", ">6<")))
+    assert "F.max(F.col('Total')).alias('BigTotal')" in code(xml.replace(big, big.replace(">4<", ">7<")))

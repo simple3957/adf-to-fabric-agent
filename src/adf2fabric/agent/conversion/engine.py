@@ -120,12 +120,17 @@ class ConversionEngine:
         self._apply_validation(records, validation)
 
         coverage = self._coverage(p, records)
+        # a child pipeline's id is filled in by Deploy (it deploys the child first): when the child is part of this migration, that open id
+        # is not something to wait for (2026-11-25: PL_Rig_Orchestrator read "not ready to run" although it ran and matched ADF)
+        ours = {n.lower() for n in self.project.pipelines}
+        fills = lambda name: name.lower().startswith("pipeline:") and name.split(":", 1)[1].lower() in ours  # noqa: E731
+        open_tokens = lambda comp: {t for t in validation.unbound.get(comp, ()) if not (t.startswith("<item:") and fills(t[6:-1]))}  # noqa: E731
         for r in records:
             r.runtime_ready = (r.structural_valid and r.status is not ConversionStatus.blocked
                                and not any(e.review_required for e in r.inferred_elements)
-                               and all(q.bound for q in r.prerequisites)
-                               and not validation.unbound.get(r.source_name)
-                               and not any(validation.unbound.get(c.name) for c in r.components))
+                               and all(q.bound or fills(q.name) for q in r.prerequisites)
+                               and not open_tokens(r.source_name)
+                               and not any(open_tokens(c.name) for c in r.components))
 
         structural = [i for _, i in validation.issues] + child_issues
         graph_issues = verify_graph(p, records, authored)  # source graph vs the generated JSON (split-off children put back)

@@ -147,17 +147,88 @@ def _compute(api: ApiClient, pid: str, comp: dict) -> None:
                     st.rerun()
     _assess_button(api, pid)
     if comp.get("workloads"):
-        fetch = st.checkbox("Read the code with my Azure sign-in (Databricks notebooks, U-SQL scripts, SSIS packages in ADLS)", key="rv-wl-fetch",
-                            help="Uses the Azure CLI sign-in: an Entra ID token for the Databricks workspace, and the signed-in accounts' own storage access "
-                                 "to read a U-SQL script; read-only. Without it, only code already in the project is used.")
-        if st.button("Generate Fabric notebooks", key="rv-wl-generate", disabled=not can("plans:generate"),
-                     help="Writes the Fabric notebooks, Spark jobs and Environments into the project (nothing is sent to Fabric). Approve them "
-                          "on the Deploy step; Deploy creates the approved ones."):
-            if (job := run_job(lambda: api.run_stage(pid, "workloads", generate=True, fetch_code=fetch, idempotency_key=intent("workloads-generate")),
-                               "Generating Fabric notebooks", intent_name="workloads-generate")) and job["state"] == "succeeded":
-                for n in (job.get("result") or {}).get("notes") or []:
-                    st.info(n)
-                st.rerun()
+        # generating needs the answers of Consult (whether a model may propose options, storage paths) and the lakehouse of Plan target, so it
+        # happens on the Convert step (moved there 2026-11-25; generated here, notebooks kept their original paths and were generated twice)
+        st.caption("These are translated to Fabric notebooks and Spark jobs on the **Convert** step, after Consult and Plan target: generation "
+                   "uses the agreed answers and the lakehouse's shortcuts.")
+
+
+def code_translation(api: ApiClient, pid: str) -> None:
+    """The Convert step's first part: generate the Fabric notebooks, Spark jobs and Environments, and the conversion options, before the
+    pipelines are converted (the pipelines point at what is generated here)."""
+    comp = (read(api, "inventory", pid) or {}).get("compute") or {}
+    if not comp.get("workloads"):
+        return
+    rows = comp["workloads"]
+    done = sum(1 for w in rows if w["generation"].startswith("generated"))
+    st.markdown(f"##### 1. Translate the code · {done} of {len(rows)} generated")
+    st.caption("Data flows, U-SQL scripts, SSIS packages and Spark code become Fabric notebooks and Spark jobs. Generation follows the Consult "
+               "answers and reads storage through the lakehouse planned in Plan target. Nothing is sent to Fabric here: approve them on Deploy.")
+    _table([{"Workload": w["name"], "Kind": w["kind"], "Generated": w["generation"].replace("_", " "), "Open issues": w["open_issues"]} for w in rows], "")
+    fetch = st.checkbox("Read the code with my Azure sign-in (Databricks notebooks, U-SQL scripts, SSIS packages in ADLS)", key="cv-wl-fetch",
+                        help="Uses the Azure CLI sign-in: an Entra ID token for the Databricks workspace, and the signed-in accounts' own storage access "
+                             "to read a U-SQL script; read-only. Without it, only code already in the project is used.")
+    if st.button("Generate Fabric notebooks", key="cv-wl-generate", disabled=not can("plans:generate"),
+                 help="Writes the Fabric notebooks, Spark jobs and Environments into the project (nothing is sent to Fabric). Approve them "
+                      "on the Deploy step; Deploy creates the approved ones."):
+        if (job := run_job(lambda: api.run_stage(pid, "workloads", generate=True, fetch_code=fetch, idempotency_key=intent("workloads-generate")),
+                           "Generating Fabric notebooks", intent_name="workloads-generate")) and job["state"] == "succeeded":
+            for n in (job.get("result") or {}).get("notes") or []:
+                st.info(n)
+            st.rerun()
+    _options(api, pid)
+    st.markdown("##### 2. Convert the pipelines")
+
+
+def _options(api: ApiClient, pid: str) -> None:
+    """Conversion options for data flows, U-SQL scripts and SSIS packages (2026-11-23): the model writes other versions of each step, every
+    version runs in Fabric on generated rows, the tool ranks them, a person chooses. Off unless the project's Consult answer allows the model."""
+    got = read(api, "workload_options", pid) or {}
+    items = got.get("items") or []
+    if not items:
+        return
+    st.markdown("**Conversion options** (data flows, U-SQL, SSIS)")
+    if not got.get("model_on"):
+        st.caption("The model is off for this project. Answer *Yes* to 'Should a model propose other ways to write the translated code?' on the "
+                   "Consult step to get options; without it the fixed rules' translation is used.")
+    for it in items:
+        steps = it.get("steps") or []
+        with st.expander(f"{it['name']} ({it['kind']}): {len(steps)} step(s) with options" + (" · tested in Fabric" if it.get("tested") else "")):
+            c1, c2 = st.columns(2)
+            if c1.button("Ask the model for options", key=f"opt-p-{it['ref']}", disabled=not (got.get("model_on") and can("plans:generate")),
+                         help="Sends the script (no stored secrets) to the model; it writes other versions of each step and one for each step the rules miss."):
+                if (job := run_job(lambda: api.propose_options(pid, it["ref"], idempotency_key=intent(f"opt-p-{it['ref']}")), "Asking the model",
+                                   intent_name=f"opt-p-{it['ref']}")) and job["state"] == "succeeded":
+                    st.rerun()
+            if c2.button("Test them in Fabric", key=f"opt-t-{it['ref']}", disabled=not (steps and can("migration:execute")),
+                         help="Creates or updates the notebook 'adf2fabric_option_trials' in the chosen workspace and runs every option on rows generated "
+                              "from the declared schemas (no client data). The results are written to the project's lakehouse."):
+                if (job := run_job(lambda: api.trial_options(pid, it["ref"], idempotency_key=intent(f"opt-t-{it['ref']}")), "Testing the options in Fabric",
+                                   intent_name=f"opt-t-{it['ref']}")) and job["state"] == "succeeded":
+                    st.rerun()
+            for stp in steps:
+                chosen = (stp.get("chosen") or {}).get("id")
+                st.markdown(f"**{theme.esc(stp['key'])}** · {stp['role']}" + (f" · the rules: {theme.esc(stp['why'])}" if stp.get("why") else "")
+                            + (f" · chosen: `{chosen}` by {theme.esc(stp['chosen'].get('by') or '?')}" if chosen else ""), unsafe_allow_html=True)
+                if stp.get("input_error"):
+                    st.caption(f"Not tested: {stp['input_error']}")
+                _table([{"Rank": i, "Option": r["id"], "Verdict": r["verdict"], "Rows": r.get("rows") if r.get("rows") is not None else "",
+                         "Seconds": r.get("seconds") if r.get("seconds") is not None else ""} for i, r in enumerate(stp.get("ranking") or [], 1)], "")
+                opts = {o["id"]: o for o in stp.get("options") or []}
+                pick = st.radio("Read an option", list(opts), key=f"opt-r-{it['ref']}-{stp['key']}", horizontal=True,
+                                index=list(opts).index(chosen) if chosen in opts else 0) if opts else None
+                if pick:
+                    o = opts[pick]
+                    st.code(o["code"], language="python")
+                    for f in o.get("flags") or []:
+                        st.caption(f"⚠ {f}")
+                    for n in o.get("notes") or []:
+                        st.caption(f"Note: {n}")
+                    if st.button(f"Choose '{pick}' for {stp['key']}", key=f"opt-c-{it['ref']}-{stp['key']}", disabled=not can("provision:approve") or pick == chosen,
+                                 help="Records you as accepting this code. The next Generate uses it; it is approved again with the notebook on the Deploy step."):
+                        if (done := call(api.choose_option, pid, it["ref"], stp["key"], pick)) is not None:
+                            st.success(f"Chosen. {done['next']}")
+                            st.rerun()
 
 
 def _compatibility(api: ApiClient, pid: str) -> None:

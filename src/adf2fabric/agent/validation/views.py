@@ -21,7 +21,10 @@ from typing import Any, Iterator, Optional
 import yaml
 
 SOURCE_FOLDERS = {"pipeline": "pipeline", "dataset": "dataset", "linkedService": "linked_service", "trigger": "trigger",
-                  "integrationRuntime": "integration_runtime", "dataflow": "dataflow", "factory": "factory"}
+                  "integrationRuntime": "integration_runtime", "dataflow": "dataflow", "factory": "factory",
+                  # intake retrieves ADF change data capture resources too; without this folder the manifest check called the file missing
+                  # (found 2026-11-24 when the live factory gained one)
+                  "changeDataCapture": "change_data_capture"}
 _NESTED_LISTS = ("activities", "ifTrueActivities", "ifFalseActivities", "defaultActivities")
 _GP = re.compile(r"pipeline\(\)\.globalParameters\.([A-Za-z_]\w*)")
 _LV = re.compile(r"pipeline\(\)\.libraryVariables\.(gp_[A-Za-z_]\w*)")

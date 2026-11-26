@@ -44,3 +44,5 @@ The removed tests were the only checks of these behaviours. Nothing tests them n
 
 Run it on the real project under `projects/`, not only on the fixtures in `tests/fixtures/`. Synthetic fixtures alone have missed
 false positives.
+
+* **Live tests' default project (2026-11-24):** `tests/test_live.py` now reads `adf2fabricv1-ui-check` (the project walked through the UI and deployed to the test workspace) unless `ADF2FABRIC_LIVE_PROJECT` says otherwise. The earlier default, `adf2fabricv1`, had drifted from its Nov 13 deployment in another workspace, so its failures said nothing about the tool.

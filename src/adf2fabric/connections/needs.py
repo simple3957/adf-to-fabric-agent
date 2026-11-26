@@ -22,7 +22,7 @@ from adf2fabric.project.store import ProjectStore
 _BECAME = {"TridentNotebook": "a Fabric notebook", "FabricSparkJobDefinition": "a Fabric Spark job definition",
            "RefreshDataflow": "a Dataflow Gen2", "InvokePipeline": "an Invoke pipeline activity", "Fail": "nothing (it cannot run in Fabric)"}
 
-# a stand-in that waits for what the tool generates (Review > Compute: generate, approve, then Deploy creates it); not a dead end
+# a stand-in that waits for what the tool generates (Convert > Translate the code: generate, approve, then Deploy creates it); not a dead end
 _NOTEBOOK_SOON = "a Fabric notebook (the tool generates it; Deploy creates it)"
 _SJD_SOON = "a Fabric Spark job definition (the tool generates it; Deploy creates it)"
 _PENDING = {"databricks_notebook_pending": _NOTEBOOK_SOON, "databricks_job_notebooks_pending": _NOTEBOOK_SOON,

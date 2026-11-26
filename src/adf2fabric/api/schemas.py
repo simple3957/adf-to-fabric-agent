@@ -69,6 +69,18 @@ class WorkloadCodeBody(_In):
     confirm: bool = False
 
 
+class OptionsBody(_In):
+    ref: str = Field(min_length=12, max_length=12, pattern=r"^[0-9a-f]{12}$")  # a translated workload (GET /workloads/options)
+    confirm: bool = False
+
+
+class OptionChooseBody(_In):
+    ref: str = Field(min_length=12, max_length=12, pattern=r"^[0-9a-f]{12}$")
+    step: str = Field(min_length=1, max_length=300)
+    option: str = Field(min_length=1, max_length=40, pattern=r"^[a-z][a-z0-9-]*$")
+    confirm: bool = False
+
+
 class NotebookBindBody(_In):
     workload: str = Field(max_length=200)
     item_id: str = Field(max_length=64)

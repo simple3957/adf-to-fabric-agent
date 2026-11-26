@@ -784,9 +784,13 @@ def triggers_and_globals(inp: Inputs, c: Collector) -> None:
             if src_pipes != tgt_pipes:
                 probs.append(f"pipelines {src_pipes} -> {tgt_pipes}")
             freq = str(rec.get("frequency", "")).lower() or str((props.get("typeProperties") or {}).get("frequency", "")).lower()
-            ok = {"minute": {"byminute"}, "hour": {"hourly", "byminute"}, "day": {"daily"}, "week": {"weekly"}, "month": {"monthly"}}.get(freq)
+            # Fabric's documented schedule types are Cron (an interval in minutes), Daily, Weekly and Monthly (conversion/triggers.py); a minute or
+            # hour trigger, and every tumbling window, becomes Cron. The older names are kept for records made before. Until 2026-11-24 Cron was
+            # missing here, so every interval schedule was reported as "differs" (found on the live factory's tumbling-window trigger).
+            ok = {"minute": {"cron", "byminute"}, "hour": {"cron", "daily", "hourly", "byminute"}, "day": {"daily", "cron"}, "week": {"weekly"},
+                  "month": {"monthly"}}.get(freq)
             if ok and cfg.get("type") and str(cfg.get("type")).lower() not in ok:
-                probs.append(f"frequency {rec.get('frequency')} -> {cfg.get('type')}")
+                probs.append(f"frequency {rec.get('frequency') or (props.get('typeProperties') or {}).get('frequency')} -> {cfg.get('type')}")
             c.add("execution_semantics.trigger", K.execution_semantics, R.FAIL if probs else R.PASS,
                   f"Trigger '{f.name}' differs from its schedule." if probs else f"Trigger '{f.name}' maps to a disabled Fabric schedule for the same pipeline(s).", component=comp, evidence=probs,
                   remediation="Re-run conversion." if probs else "")

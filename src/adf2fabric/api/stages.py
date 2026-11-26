@@ -195,8 +195,14 @@ def _workloads(c: Container, session: Session, pid: str, options: dict, log: Log
     if generate:
         workspace = options.get("workspace_id") or session.destination.get("workspace_id")
         lakehouse = _verified_lakehouse(c, pid, workspace)
+        # Consult's answer on storage paths decides routing (2026-11-25: it was asked but never read; routing followed only whether a lakehouse
+        # was verified). "direct" keeps the code's own paths; no answer keeps the previous behaviour.
+        direct = ((_approved_brief(c, session, pid, log) or {}).get("notebook_paths") == "direct")
         if lakehouse:
             opts.lakehouse_id = lakehouse
+        if lakehouse and direct:
+            notes.append("Consult agreed to keep the notebooks' direct storage paths, so generated code is not routed through OneLake shortcuts.")
+        elif lakehouse:
             smap = c.store.project_dir(pid) / "storage" / "storage-map.json"
             if not smap.exists():  # generated code reads storage through the map's shortcuts: write it (read-only), named after the plan's lakehouse
                 from adf2fabric.agent.provisioning import service as prov
@@ -380,6 +386,42 @@ def run_stage(c: Container, session: Session, pid: str, stage: str, log: Log, op
                 log(f"the per-pipeline explanations could not be updated ({type(exc).__name__})")
 
 
+def _refresh_dependencies(store: Any, pid: str, log: Log) -> None:
+    """After a conversion: rebuild the dependency map so a linked service the conversion no longer needs stops blocking its pipelines
+    (2026-11-25, the user's suggestion: "rerun when the conversion is completed ... and update the previous before conversion"). Read-only;
+    a failure is said, never raised over the conversion."""
+    if not store.has_dependency_inventory(pid):
+        return
+    try:
+        from adf2fabric.agent.dependencies import discover_dependencies
+
+        inv = discover_dependencies(store, pid)
+        log(f"dependency map refreshed from the conversion: {inv.summary.blocking} blocking")
+    except Exception as exc:  # noqa: BLE001
+        log(f"the dependency map could not be refreshed ({type(exc).__name__})")
+
+
+def _fill_from_fabric(c: Container, session: Session, pid: str, workspace: Optional[str], log: Log) -> list[str]:
+    """After a conversion: read the chosen workspace and the tenant's connections and fill every open id with exactly one checkable
+    match (``project/autoresolve.py``). Returns the keys filled. Without a workspace or a Fabric sign-in nothing is read and nothing
+    changes; a person can still bind by hand."""
+    if not workspace:
+        return []
+    from adf2fabric.project import autoresolve
+
+    try:
+        fabric = c.fabric(session)
+    except Exception as exc:  # noqa: BLE001 - no sign-in: the open ids stay for a person
+        log(f"the Fabric workspace was not read for open ids ({type(exc).__name__})")
+        return []
+    out = autoresolve.resolve(c.store, pid, fabric, workspace, apply=True, log=log)
+    if out.error:
+        log(out.error)
+    for left in out.left:
+        log(f"still open: {left['key']} ({left['why']})")
+    return [f.key for f in out.filled]
+
+
 def _run_stage(c: Container, session: Session, pid: str, stage: str, log: Log, options: Optional[dict] = None) -> dict[str, Any]:
     options = options or {}
     if stage not in STAGES:
@@ -416,14 +458,27 @@ def _run_stage(c: Container, session: Session, pid: str, stage: str, log: Log, o
         lakehouse = options["lakehouse"] or None if options.get("lakehouse") is not None else (brief or {}).get("lakehouse")
         if lakehouse:  # repointing reads the storage map; the brief's choice brings it up to date first (read-only)
             _write_storage_map(c, pid, lakehouse)
-        r = ConversionAgent(c.store).run(ConversionRequest(
-            project_name=pid, pipelines=pipelines, resolutions_path=str(res) if res.exists() else None, lakehouse=lakehouse,
-            apply_reconstruction=bool(options["apply_reconstruction"]) if options.get("apply_reconstruction") is not None
-            else bool((brief or {}).get("apply_reconstruction")),
-            assisted=bool(options.get("assisted"))))
+        def convert_once():
+            return ConversionAgent(c.store).run(ConversionRequest(
+                project_name=pid, pipelines=pipelines, resolutions_path=str(res) if res.exists() else None, lakehouse=lakehouse,
+                apply_reconstruction=bool(options["apply_reconstruction"]) if options.get("apply_reconstruction") is not None
+                else bool((brief or {}).get("apply_reconstruction")),
+                assisted=bool(options.get("assisted"))))
+
+        # the ids the previous conversion left open are filled first, so this conversion already uses them and runs once (2026-11-25; it used
+        # to convert, fill, then convert again)
+        found = _fill_from_fabric(c, session, pid, target, log) if c.store.has_conversion(pid) else []
+        r = convert_once()
         _ok(r)  # a failed conversion has no record: say why before reading it
+        more = _fill_from_fabric(c, session, pid, target, log)  # only what this conversion newly left open (a first conversion, a changed source)
+        if more:  # ids read from the workspace: convert once more so the pipelines use them
+            log(f"{len(more)} more id(s) found in the Fabric workspace; converting again to use them")
+            r = convert_once()
+            _ok(r)
+        found = sorted(set(found) | set(more))
+        _refresh_dependencies(c.store, pid, log)
         return _ok(r, **conversion_summary(c.store, pid, r.conversion), brief=(brief or {}).get("version"), lakehouse=lakehouse,
-                   assisted=[n.pipeline for n in r.conversion.assisted] if r.conversion else [])
+                   assisted=[n.pipeline for n in r.conversion.assisted] if r.conversion else [], found_in_fabric=found)
     if stage == "compute":
         from adf2fabric.agent.assessment.agent import ComputeAgent, ComputeRequest
 

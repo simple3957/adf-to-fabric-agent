@@ -117,6 +117,30 @@ register(rule_from_catalog("sql_pool_stored_procedure", convert_sql_pool_stored_
 # --- Script ----------------------------------------------------------------------------------------------------------
 
 
+def _script_database(cx: ActivityBuilder, ls: str) -> str:
+    """The database a Script activity runs in, without a person typing it (2026-11-23):
+
+    1. read from the Fabric connection bound to the linked service (``ConfigValue database:<ls>``, written by ``project/autoresolve.py``,
+       which takes the database part of a SQL connection's ``server;database`` path);
+    2. else the linked service's own ``database`` property, when it states one outright (never a connection string, which is not read);
+    3. else a placeholder a person fills in."""
+    found = cx.pc.project.resolutions.values.get(f"database:{ls}".lower())
+    if found:
+        cx.mapping(f"linkedService {ls}", "typeProperties.database", "database_from_connection",
+                   f"'{found}', read from the Fabric connection bound to '{ls}'")
+        return found
+    ls_ir = cx.pc.project.linked_services.get(ls.lower())
+    conn = ls_ir.connection if ls_ir else None
+    if conn and conn.database and "database" not in conn.parameterized_fields:
+        cx.mapping(f"linkedService {ls}.database", "typeProperties.database", "database_from_linked_service",
+                   f"'{conn.database}', stated by linked service '{ls}'")
+        return conn.database
+    return cx.placeholder(
+        "configuration", f"database:{ls}", f"<database:{ls}>",
+        f"The database the script runs against. ADF takes it from linked service '{ls}', whose connection string is deliberately "
+        "not read. It is filled in from the Fabric connection once one is bound (Convert reads it), or enter it on the Fabric activity.")
+
+
 def convert_script(cx: ActivityBuilder) -> None:
     a, raw = cx.act, cx.act.raw_properties
     ls = _sql_target(cx, connectors.SCRIPT_STORES, "script")
@@ -129,13 +153,7 @@ def convert_script(cx: ActivityBuilder) -> None:
     scripts = cx.tree(blocks, "typeProperties.scripts", "typeProperties.scripts")
     cx.mapping("typeProperties.scripts", "typeProperties.scripts", "script_blocks",
                f"{len(scripts)} block(s) carried verbatim (type Query/NonQuery, text, parameters)")
-    tp: dict[str, Any] = {
-        "database": cx.placeholder(
-            "configuration", f"database:{ls}", f"<database:{ls}>",
-            f"The database the script runs against. ADF takes it from linked service '{ls}', whose connection "
-            "string is deliberately not read; enter it on the Fabric activity."),
-        "scripts": scripts,
-    }
+    tp: dict[str, Any] = {"database": _script_database(cx, ls), "scripts": scripts}
     for key in ("scriptBlockExecutionTimeout",):
         if key in raw:
             tp[key] = cx.tree(raw[key], f"typeProperties.{key}", f"typeProperties.{key}")
@@ -203,7 +221,10 @@ def _web(cx: ActivityBuilder, ftype: str) -> None:
         return _block(cx, "web_no_url", "it has no URL.")
 
     auth = raw.get("authentication")
-    detail = f"{base_note}."
+    # live 2026-11-19: only a connection of type WebForPipeline (the portal's Web connection for activities; API creation method WebForPipeline.Contents,
+    # parameter baseUrl) runs: a connection of type Web fails with "The datasetSettings are required for the connection 'Web'", a RestService one with
+    # "RestService Connector kind is not valid for WebActivity Activity"
+    detail = f"{base_note}. Create it as a Fabric connection of type Web for pipelines (API type WebForPipeline); a REST or plain Web connection does not work for this activity."
     if isinstance(auth, dict):
         detail += f" The ADF activity authenticated with '{auth.get('type')}'; configure the equivalent credential " \
                   "on the connection."
@@ -250,14 +271,14 @@ def convert_function(cx: ActivityBuilder) -> None:
     tp = carry(cx, ("method", "functionName", "headers", "body"))
     if isinstance(tp.get("method"), str):
         tp["method"] = tp["method"].upper()
-    name = cx.add(cx.envelope(a.name, "AzureFunction", tp, connection=cx.connection(ls)))
+    name = cx.add(cx.envelope(a.name, "AzureFunctionActivity", tp, connection=cx.connection(ls)))
     cx.mapping("linkedServiceName", "externalReferences.connection", "linked_service_to_connection")
     cx.cover(Op.external_execution, name)
     cx.strategy = ConversionStrategy.transformed
     cx.disposition = "reuse_externally"
     cx.info("function_runtime", "The Azure Function itself keeps running where it is; only the call moves to Fabric.",
             "Create a Fabric connection to the function app (function key via the connection).")
-    cx.summary = f"AzureFunctionActivity '{a.name}' -> Fabric AzureFunction '{tp.get('functionName')}' via connection '{ls}'."
+    cx.summary = f"AzureFunctionActivity '{a.name}' -> Fabric AzureFunctionActivity '{tp.get('functionName')}' via connection '{ls}'."
 
 
 register(rule_from_catalog("azure_function", convert_function))

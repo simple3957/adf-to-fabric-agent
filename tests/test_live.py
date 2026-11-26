@@ -5,7 +5,7 @@ built in memory, never saved over the project's own. These tests run on every `p
 real state is not what the project says.
 
 Which project and workspace (no tenant, workspace or subscription id is written in this file):
-* ``ADF2FABRIC_LIVE_PROJECT``    the project under ``projects/`` (default ``adf2fabricv1``)
+* ``ADF2FABRIC_LIVE_PROJECT``    the project under ``projects/`` (default ``adf2fabricv1-ui-check``, the project walked through the UI and deployed; until 2026-11-24 ``adf2fabricv1``, whose last deployment had drifted from it)
 * ``ADF2FABRIC_LIVE_WORKSPACE``  the Fabric workspace id (default: the workspace of the project's last deployment)
 The Fabric account is the signed-in `az` account that can read that workspace; the ADF factory is the one the project was read from.
 """
@@ -36,7 +36,7 @@ def live():
     """The real project, the workspace it was deployed to, and a Fabric gateway signed in as the `az` account that can read it."""
     os.chdir(ROOT)  # projects_root in config/config.yaml is relative to the repository
     store = ProjectStore(projects_root(load_config()))
-    pid = os.environ.get("ADF2FABRIC_LIVE_PROJECT", "adf2fabricv1")
+    pid = os.environ.get("ADF2FABRIC_LIVE_PROJECT", "adf2fabricv1-ui-check")
     assert store.exists(pid), f"Project '{pid}' is not under {store.projects_root}: run the migration once, or set ADF2FABRIC_LIVE_PROJECT."
     ws = os.environ.get("ADF2FABRIC_LIVE_WORKSPACE")
     if not ws:

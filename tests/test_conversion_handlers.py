@@ -639,7 +639,7 @@ def test_webhook_and_azure_function():
     h = find(content, "Hook")
     assert h["type"] == "WebHook" and h["typeProperties"]["relativeUrl"] == "/cb" and h["typeProperties"]["timeout"] == "00:10:00"
     f = find(content, "Fn")
-    assert f["type"] == "AzureFunction" and f["typeProperties"] == {"method": "GET", "functionName": "doit"}
+    assert f["type"] == "AzureFunctionActivity" and f["typeProperties"] == {"method": "GET", "functionName": "doit"}
     assert f["externalReferences"] == {"connection": "<connection:LS_FN>"}
     assert by_name(rec)["Fn"].runtime_disposition == "reuse_externally"
 

@@ -237,6 +237,18 @@ class ApiClient:
     def supply_code(self, pid: str, ref: str, text: str) -> dict:
         return self._post(f"/projects/{pid}/workloads/code", {"ref": ref, "text": text, "confirm": True})
 
+    def workload_options(self, pid: str) -> dict:
+        return self._get(f"/projects/{pid}/workloads/options")
+
+    def propose_options(self, pid: str, ref: str, idempotency_key: Optional[str] = None) -> dict:
+        return self._post(f"/projects/{pid}/workloads/options/propose", {"ref": ref, "confirm": True}, idempotency_key=idempotency_key)
+
+    def trial_options(self, pid: str, ref: str, idempotency_key: Optional[str] = None) -> dict:
+        return self._post(f"/projects/{pid}/workloads/options/trial", {"ref": ref, "confirm": True}, idempotency_key=idempotency_key)
+
+    def choose_option(self, pid: str, ref: str, step: str, option: str) -> dict:
+        return self._post(f"/projects/{pid}/workloads/options/choose", {"ref": ref, "step": step, "option": option, "confirm": True})
+
     def approve_workloads(self, pid: str, refs: list[str]) -> dict:
         return self._post(f"/projects/{pid}/workloads/approve", {"refs": refs, "confirm": True})
 

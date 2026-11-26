@@ -260,7 +260,7 @@ Azure Data Lake Analytics is retired, but the script an ADF *U-SQL* activity run
 becomes a Notebook activity with its parameters.
 
 * **Getting the script:** a file you pass (`--source <path>=<file>`), one already cached in the project (`workloads/code/usql/`), or, with
-  *fetch code* on (UI: Review > Compute) / `--fetch`, a read-only download with the token of each account signed in to `az` (your own
+  *fetch code* on (UI: Convert > Translate the code) / `--fetch`, a read-only download with the token of each account signed in to `az` (your own
   storage access; the script is cached, never changed). A script that cannot be read is a blocker finding naming the permission.
 * **Translated:** `DECLARE EXTERNAL @p type = literal` (a notebook parameter the activity's `parameters` override by name; a Python keyword
   such as `in` becomes `in_`, and the pipeline passes it under that name; typed parameters are cast), `EXTRACT ... FROM path USING
@@ -390,3 +390,87 @@ with `UserAccessTokenException` because that identity had no role on the workspa
 the pipeline. All Spark job definition activities (HDInsight Spark, Synapse Spark job, Databricks JAR) use the new type; validation, the catalog's
 `fabric_schema` and the connection-needs text were renamed with it. The portal also writes a longer default timeout (`0.12:00:00`); the converter keeps the
 source activity's.
+
+**Same check for every other activity type (2026-11-19).** A pipeline with an unknown activity type is accepted at create and then fails to start with
+`BadRequest` and no activity run, so create-time acceptance proves nothing. The signature that does: a known type gets a "cannot be null" error for a missing field,
+or an activity run when started. Run against Fabric for 22 types, every type the converter writes was recognised except `AzureFunction`, whose type is
+`AzureFunctionActivity` (renamed in the handler, catalog and test; a run with a real function app has not been done).
+
+**Run in Fabric 2026-11-19 (converter output, test workspace).** GetMetadata, a Validation (Until + Get Metadata + If + Wait; the loop saw the file, the
+Delete then removed it, checked in storage) and Delete ran to Completed. A Web activity ran to Completed and returned the page with a connection of type
+**WebForPipeline** (creation method `WebForPipeline.Contents`, parameter `baseUrl`, anonymous); a `Web` connection fails ("The datasetSettings are required for the
+connection 'Web'") and a `RestService` one fails ("RestService Connector kind is not valid for WebActivity Activity"). The tool still leaves the Web connection to a
+person (a free connection named `web:<host>`, now described with the right type); creating it automatically is not built. A Script activity against the Synapse
+connection was accepted by Fabric and reached the connection step, which failed because the dedicated pool is paused: the shape is accepted, execution is not proven.
+
+## Conversion options: several versions of each step, tested in Fabric, a person chooses (2026-11-23)
+
+Data flows, U-SQL scripts and SSIS packages are still translated by the fixed rules first. With the model switched on for the project (Consult:
+*Should a model propose other ways to write the translated code, tested in Fabric?*, recommended *Yes*; or `ADF2FABRIC_LLM=on`), each step can also
+get **options** (`agent/assist/options.py`):
+
+* a step the rules translate: the rules' version (`rules`) and one model-written alternative in the DataFrame API (`model-dataframe`);
+* a step the rules cannot translate: one model-written version per approach: DataFrame API, Spark SQL over temporary views, and the most literal;
+* sources and sinks: none (a model never writes storage I/O).
+
+Each option is checked before it runs (`flags`: Python UDFs, row loops, collecting to the driver, other imports, file I/O in a transform, parts the
+model says it could not convert, invalid Python). Then **every option runs in Fabric** (`agent/assist/trial.py`): the notebook
+`adf2fabric_option_trials` is created or updated in the chosen workspace and run; each source gets rows generated from its declared schema (nulls,
+empty and padded strings, zero and negative numbers, repeated values; **no client data**), each option of a step runs on the same inputs in its own
+namespace, and the notebook writes, per option, whether it ran, its columns, rows, time and an order-free hash of its rows to
+`Files/adf2fabric_trials/<run>.json` in the lakehouse, read back with the person's own storage sign-in. The ranking puts first the options that give
+**the rules' result** (or, with no rules version, the result most options agree on), then those without a blocking flag, fewer flags, faster. A
+person reads the code and **chooses** one: the rules option keeps the translation; another becomes an accepted draft (`over_rules` when it replaces
+the rules), which the translators use at the next *Generate*, marked `CHOSEN OPTION` in the notebook. An option that failed or gave a different
+result cannot be chosen; the notebook is approved again on the Deploy step as before, and only a run compared with ADF proves it.
+
+Where: Convert > *Translate the code* > *Conversion options* (on Review > Compute until 2026-11-25) (Ask the model, Test them in Fabric, read each option, Choose), the API
+(`GET /projects/{id}/workloads/options`; `POST .../options/propose` `plans:generate`, `.../options/trial` `migration:execute`, `.../options/choose`
+`provision:approve`; audited as `options.propose` / `options.trial` / `options.choose`) and the CLI `adf2fabric translate-options --project P --kind
+usql|ssis|dataflow --item X [--propose] [--trial --workspace W --lakehouse L [--apply]] [--choose STEP=OPTION --by NAME] [--show STEP]`.
+
+Checked live on 2026-11-23: the model wrote a DataFrame-API alternative for both steps of the test U-SQL script (29 s). Not yet run: the trial in
+Fabric (the Fabric sign-in had expired), so no ranking from real runs exists yet. Every translator now lists its steps with their roles
+(`workloads/steps.py`): U-SQL `EXTRACT`/`SELECT`/`OUTPUT`, data flow sources/transforms/sinks, SSIS data flow components and control-flow tasks
+(SSIS control-flow steps get options but are not tested on sample data: they have no DataFrame to compare).
+
+**Model options on the SSIS sample and the data flow (2026-11-24).** The model wrote an alternative for all 4 SSIS transform steps
+(`orders_etl.dtsx`) and all 3 data flow steps (`DF_Sales_By_Product`). Read side by side (the Fabric trial could not run: the sign-in had
+expired): the data flow versions and three SSIS versions mean the same as the rules'. The fourth taught three things:
+
+* **A real bug in the rules, fixed:** the SSIS Aggregate mapped `AggregationType` 6 to `max` and 7 to `min`. Microsoft's table
+  (*Transformation custom properties*, read 2026-11-24) says Minimum is 6 and Maximum is 7. Every package using Minimum or Maximum was
+  translated backwards until then (`tests/test_ssis.py::test_aggregate_minimum_and_maximum_follow_microsofts_numbers`).
+* **The model was wrong once:** it claimed `AggregationType` 2 means Count (non-null) and "corrected" the rules' count of all rows. Microsoft
+  says 2 is Count all, so the rules were right; the trial would have caught it (the generated rows hold empty Regions, so the results differ and
+  the option cannot be chosen).
+* **The prompt named the wrong variables** for components with several outputs (a Conditional Split's `__Big`, an Aggregate's
+  `__Aggregate_Output_1`): steps now record every variable they assign (`Step.outputs`) and the model is told them; asked again, its versions
+  matched the rules. Its other point is a review note now: an SSIS Sort orders text by the package's locale, Spark by bytes.
+
+### Making the model's answers more deterministic (2026-11-24)
+
+The user's decision: *reference facts + checks* and *same input, same answer* (not a majority of three, not the API at temperature 0).
+
+* **Reference facts** (`agent/assist/reference.py`, files in `agent/assist/reference/`): every request carries the documentation that decides
+  the step, quoted, each with its address and the date read: for SSIS the component type's section of *Transformation custom properties* and
+  the package's rows of *Integration Services data types*; for U-SQL its simple built-in types and the C# operators its expressions follow
+  (integer division, remainder, string `+`, lifted operators, `??`); for data flows the reference entry of every function the statement calls; for
+  every kind Apache Spark's *NULL semantics*. The model is told to follow them over memory. Refresh by fetching the same pages again.
+* **Shape check** (`options.structure`): an answer must assign every DataFrame variable the rules' version assigns and read only what exists
+  at that point (earlier steps' variables, the notebook's parameters, the Spark names the notebook provides). A wrong answer is asked for once
+  more with the reason; still wrong, it is kept with the blocking flag `wrong_variables` and cannot be chosen.
+* **Pinned model and stored answers**: options are asked of `claude-sonnet-5-5` (`options.PINNED_MODEL`; `ADF2FABRIC_LLM_MODEL` overrides),
+  and each answer is stored in `projects/<p>/assist/cache/<sha256>.json`, keyed by the model, the system prompt and the whole request (script,
+  step, approach, reference facts, wording). The same request returns the stored answer; a changed script, step, fact or prompt is a new request.
+  The answer records the model that wrote it (the CLI also runs a small helper model, which was recorded by mistake until this change).
+
+Live, 2026-11-24, all three scripts (SSIS sample, `DF_Sales_By_Product`, the U-SQL script): 9 answers in 79 s, none rejected by the shape
+check; asked again, the same 9 answers in 4 s. With Microsoft's table in the request, the SSIS Aggregate answer counts all rows (`Count all`, 2)
+and uses the rules' variable names; the day before, without it, the model had "corrected" both wrongly.
+
+**Conversion options tested in Fabric (2026-11-24).** The trial ran live in the test workspace for all three scripts (`adf2fabric_option_trials`,
+about 1.5 minutes per run including the Spark session): U-SQL 2 steps, SSIS 4 steps, data flow 3 steps; every model-written option gave the same
+result as the rules on the generated rows (36 source rows; 27, 9 and 1 to 36 rows per step). Thin spot: the SSIS Aggregate and Sort saw a single group
+above the package's threshold, so those two comparisons say little. The CLI now takes `--item` in the workload's own spelling when the path given
+differs only in slashes (Git Bash rewrote `\fileshare\...` to `\fileshare\...`, which stored the options under a name Generate and the UI did not use).

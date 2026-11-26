@@ -79,6 +79,11 @@ class Facts:
         return sum(self.activities.get(t, 0) for t in NOTEBOOK_TYPES)
 
     @property
+    def translated_scripts(self) -> int:
+        """Activities whose code the tool translates to a notebook: mapping data flows, U-SQL scripts, SSIS packages."""
+        return sum(self.activities.get(t, 0) for t in ("ExecuteDataFlow", "DataLakeAnalyticsU-SQL", "ExecuteSSISPackage"))
+
+    @property
     def event_triggers(self) -> int:
         return sum(self.triggers.get(t, 0) for t in EVENT_TRIGGERS)
 
@@ -372,6 +377,16 @@ QUESTIONS: list[Question] = [
              when=lambda f, a: f.notebook_activities > 0,
              recommend=lambda f, a: R("keep", f"{plural(f.notebook_activities, 'notebook or Spark activity', 'notebook or Spark activities')}: keep them running where they work "
                                               "today, move them once the pipelines are proven.")),
+    Question("compute.options", "compute", "Should a model propose other ways to write the translated code, tested in Fabric?",
+             "Data flows, U-SQL scripts and SSIS packages are translated by fixed rules. With this on, a model (Claude) also writes other versions of "
+             "each step, and one for every step the rules cannot translate. Every version runs in Fabric on generated rows (no client data), the "
+             "tool ranks them, and a person approves the one used. The script or package (no stored secrets) is sent to the model.",
+             "single", True, "run", "Whether conversion options are asked of the model and tested (agent/assist/options.py).",
+             options=lambda f: [O("on", "Yes: propose, test in Fabric, a person approves", "The best-tested version is used once approved."),
+                                O("off", "No: fixed rules only", "Steps the rules cannot translate stay for a person.")],
+             when=lambda f, a: f.translated_scripts > 0,
+             recommend=lambda f, a: R("on", f"{plural(f.translated_scripts, 'data flow, U-SQL or SSIS activity', 'data flow, U-SQL or SSIS activities')}: "
+                                            "tested alternatives give the client the best version, and steps the rules miss get a draft.")),
     Question("compute.code", "compute", "May the agent read the notebook code?",
              "Code is read only with your authorisation: a token named by environment variable, your Azure CLI sign-in, or files you supply.",
              "single", True, "gate", "The agent waits for access to the code.",
@@ -560,6 +575,7 @@ ESSENTIAL = frozenset({
     "connections.tenancy", "connections.credentials", "connections.vault_url",  # how Fabric reaches the data, and where the secrets come from
     "storage.route", "storage.lakehouse",                                       # how pipelines reach files
     "compute.engine", "compute.paths",                                          # where notebooks run
+    "compute.options",                                                          # whether a model proposes and tests other conversions
     "pipelines.unsupported",                                                    # what to do with what has no Fabric equivalent
     "validation.depth",                                                         # how far to prove it, and whether real runs may start
 })
@@ -638,6 +654,8 @@ class Settings:
     cross_tenant: bool  # source data and Fabric are in different tenants
     prerequisites: list[str]
     gates: list[str]
+    model_options: bool = False  # a model proposes conversion options, tested in Fabric, a person approves (compute.options)
+    notebook_paths: Optional[str] = None  # compute.paths as answered: "shortcuts" | "direct"; None when the question was not asked
 
     def to_dict(self) -> dict[str, Any]:
         return dict(self.__dict__)
@@ -719,7 +737,9 @@ def settings_from(facts: Facts, rs: list[Resolved]) -> Settings:
                     workloads_to_fabric=to_fabric, route_notebook_paths=to_fabric and _pick(a, "compute.paths", "direct") == "shortcuts",
                     schedules=_pick(a, "pipelines.triggers", "disabled") == "disabled", git_commit=_pick(a, "target.git", "off") == "commit",
                     validate_stages=stages, allow_real_runs=real, check_before_update=_pick(a, "target.existing", "check") == "check",
-                    secrets_from=secrets_from, key_vault_url=vault_url, cross_tenant=cross_tenant, prerequisites=prereq, gates=gates)
+                    secrets_from=secrets_from, key_vault_url=vault_url, cross_tenant=cross_tenant, prerequisites=prereq, gates=gates,
+                    model_options=_pick(a, "compute.options", "off") == "on",
+                    notebook_paths=a.get("compute.paths") if a.get("compute.paths") in ("shortcuts", "direct") else None)
 
 
 def conflicts(facts: Facts, rs: list[Resolved]) -> list[str]:

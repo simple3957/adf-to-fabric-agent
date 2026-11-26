@@ -8,6 +8,7 @@ onward) are documented in the README but not implemented.
 from __future__ import annotations
 
 import json
+import re
 import sys
 from pathlib import Path
 from typing import Optional
@@ -1634,6 +1635,9 @@ def convert(project_name: str, pipelines: tuple[str, ...], resolutions_path: str
     click.echo(f"  report:     {base / 'conversion-report.md'}")
     click.echo(f"  record:     {store.conversion_path(c.project_id)}")
     click.echo(f"  resolutions template: {base / 'resolutions.template.json'}")
+    from adf2fabric.api.stages import _refresh_dependencies
+
+    _refresh_dependencies(store, c.project_id, lambda m: click.echo(f"  {m}"))
     _explain_pipelines(store, c.project_id)
 
 
@@ -2034,6 +2038,37 @@ def mapping_export(project_name: str) -> None:
                f"({sum(1 for r in switchable if r.get('chosen'))} set) · master catalog v{data['catalog_version']}")
     for r in switchable:
         click.echo(f"  - {r['id']} ({r['adf_type']}): {r['switch']} = {r.get('chosen') or 'follow the run'}   allowed: {', '.join(r['allowed'])}")
+
+
+@cli.command(name="auto-resolve")
+@click.option("--project", "project_name", required=True, help="Project name (`convert` must have run).")
+@click.option("--workspace", required=True, help="Fabric workspace id the pipelines will run in.")
+@click.option("--account", default=None, help="Azure CLI account to read Fabric as (default: the CLI's default).")
+@click.option("--apply", is_flag=True, help="Write what was found to conversion/resolutions.json (default: only say what would be filled).")
+def auto_resolve_cmd(project_name: str, workspace: str, account: Optional[str], apply: bool) -> None:
+    """Fill the ids the conversion still needs from what is already in Fabric, instead of typing them: items the tool created, the only
+    item or connection with that name or address, the database of a bound SQL connection. Read-only in Fabric; two candidates are never
+    chosen between. Convert again afterwards (the API's Convert stage does all of this by itself)."""
+    from adf2fabric import cloud
+    from adf2fabric.connections.fabric import FabricService, RestFabricApi
+    from adf2fabric.connections.providers.azure_cli import AzureCliProvider
+    from adf2fabric.project import autoresolve
+
+    store = ProjectStore(projects_root(load_config()))
+    pid = slugify(project_name)
+    az = AzureCliProvider()
+    fabric = FabricService(RestFabricApi(lambda: az.token(account=account, resource=cloud.FABRIC_ENDPOINT)))
+    out = autoresolve.resolve(store, pid, fabric, workspace.strip().lower(), apply=apply)
+    if out.error:
+        click.secho(out.error, fg="red", err=True)
+        sys.exit(1)
+    click.echo(f"AUTO-RESOLVE  {'written' if apply else 'dry run'} · {len(out.filled)} found · {len(out.left)} still open")
+    for f in out.filled:
+        click.echo(f"  + {f.key}: {f.how}")
+    for left in out.left:
+        click.echo(f"  - {left['key']}: {left['why']}")
+    if out.filled and apply:
+        click.echo("Convert again to use them.")
 
 
 @cli.command(name="package")
@@ -2464,6 +2499,113 @@ def assist_dataflow_cmd(project_name: str, dataflow_name: str, draft_step: str |
         if isinstance(exc, ModelError):
             _assist_fail(exc)
         raise
+
+
+@cli.command(name="translate-options")
+@click.option("--project", "project_name", required=True)
+@click.option("--kind", type=click.Choice(["usql", "ssis", "dataflow"]), required=True, help="A U-SQL script, an SSIS package or a mapping data flow.")
+@click.option("--item", required=True, help="U-SQL scriptPath, SSIS packagePath (inline: <pipeline>/<activity>) or the data flow's name.")
+@click.option("--source", "source_file", type=click.Path(exists=True, dir_okay=False), default=None,
+              help="The script / package file (default: the copy a generate cached; a data flow is read from the imported source).")
+@click.option("--propose", is_flag=True, help="Write the options: the rules' version and model-written ones (needs the model switched on for the project).")
+@click.option("--steps", "step_keys", default="", help="Only these steps (comma-separated keys) when proposing.")
+@click.option("--no-alternatives", is_flag=True, help="Ask the model only for steps the rules cannot translate.")
+@click.option("--trial", is_flag=True, help="Run every option in Fabric on generated rows and rank them (needs --workspace and --lakehouse).")
+@click.option("--workspace", default="", help="Fabric workspace id for the trial.")
+@click.option("--lakehouse", default="", help="Id of a lakehouse in that workspace (the results file is written there).")
+@click.option("--account", default=None, help="Azure CLI account to use for Fabric and OneLake (default: the CLI's default).")
+@click.option("--apply", is_flag=True, help="With --trial: create or update the trial notebook and run it (default: only say what it would do).")
+@click.option("--choose", "choice", default="", help="STEP=OPTION: the option a person chooses for a step after reading it.")
+@click.option("--by", "by", default="", help="Who chooses (with --choose).")
+@click.option("--show", "show", default="", help="Print every option's code for this step.")
+def translate_options_cmd(project_name: str, kind: str, item: str, source_file: Optional[str], propose: bool, step_keys: str, no_alternatives: bool,
+                          trial: bool, workspace: str, lakehouse: str, account: Optional[str], apply: bool, choice: str, by: str, show: str) -> None:
+    """Conversion options for a U-SQL script, an SSIS package or a mapping data flow: several ways to write each step, tested in Fabric on
+    generated rows, ranked, and a person chooses one (agent/assist/options.py). Without other flags: list the options and their ranking."""
+    from adf2fabric.agent.assist import model as M
+    from adf2fabric.agent.assist import options as O
+    from adf2fabric.agent.assist import trial as T
+
+    store = ProjectStore(projects_root(load_config()))
+    pid = slugify(project_name)
+    pdir = store.project_dir(pid)
+    if kind != "dataflow" and store.has_workload_manifest(pid):
+        # use the workload's own spelling of its item, so the options and a chosen draft are found by Generate and the UI: a shell can
+        # rewrite a path on the way in (Git Bash turned \\fileshare\x into \fileshare\x, 2026-11-24)
+        norm = lambda v: re.sub(r"[\\/]+", "/", v or "").strip("/").lower()  # noqa: E731
+        want = {"usql": "adf_usql", "ssis": "adf_ssis"}[kind]
+        same = [w.source_item for w in store.load_workload_manifest(pid).workloads if w.kind.value == want and norm(w.source_item) == norm(item)]
+        if len(same) == 1 and same[0] != item:
+            item = same[0]
+    try:
+        if source_file:
+            script = Path(source_file).read_text(encoding="utf-8-sig", errors="replace")
+        elif kind == "dataflow":
+            from adf2fabric.agent.assist import dataflow_steps
+
+            script = dataflow_steps.script_of(pdir, item)
+        else:
+            from adf2fabric.agent.assist import script_steps
+
+            script = script_steps.cached_script(pdir, kind, item) or ""
+        if not script:
+            raise O.OptionsError("No copy of the script: run workloads-generate (or pass --source).")
+        if propose:
+            keys = [k.strip() for k in step_keys.split(",") if k.strip()] or None
+            O.propose(pdir, kind, item, script, keys=keys, alternatives=not no_alternatives, allowed=M.enabled_for(store, pid),
+                      log=lambda m: click.echo(f"  {m}"))
+        if trial:
+            data = O.load(pdir, kind, item)
+            if data is None:
+                raise O.OptionsError("No options yet: run with --propose first.")
+            from adf2fabric import cloud
+            from adf2fabric.agent.deployment.fabric_deploy import FabricClient
+            from adf2fabric.connections.providers.azure_cli import AzureCliProvider
+
+            az = AzureCliProvider()
+            client = FabricClient(az.token(account=account, resource=cloud.FABRIC_ENDPOINT))
+            out = T.run(client, workspace.strip().lower(), lakehouse.strip().lower(), kind, item, data, O.steps(kind, script), O.params(kind, script),
+                        apply=apply, storage_token=lambda: az.token(account=account, resource="https://storage.azure.com/"),
+                        log=lambda m: click.echo(f"  {m}"))
+            if not out.get("done"):
+                click.echo(f"DRY RUN: {out['detail']}. Add --apply to run it.")
+                return
+            O.record_trial(pdir, kind, item, out)
+        if choice:
+            key, _, opt = choice.rpartition("=")
+            entry = O.choose(pdir, kind, item, script, key, opt, by, dataflow=item if kind == "dataflow" else "")
+            click.echo(f"Chosen for {key}: {opt} ({entry['chosen']['verdict']}). Generate the notebook again (workloads-generate) to use it.")
+        data = O.load(pdir, kind, item)
+    except (O.OptionsError, M.ModelError) as exc:
+        click.secho(str(exc), fg="red", err=True)
+        sys.exit(1)
+    except Exception as exc:  # noqa: BLE001 - Fabric or sign-in problems: said, not raised as a trace
+        from adf2fabric.agent.deployment.fabric_deploy import DeployError
+        from adf2fabric.connections.providers.azure_cli import ProviderError
+
+        if not isinstance(exc, (DeployError, ProviderError)):
+            raise
+        click.secho(str(exc), fg="red", err=True)
+        sys.exit(1)
+    if data is None:
+        click.echo("No options yet: run with --propose.")
+        return
+    stale = data.get("script_sha256") != O.script_hash(script)
+    click.echo(f"CONVERSION OPTIONS  {kind} '{item}'" + ("  (the script changed since: propose again)" if stale else ""))
+    for key, entry in data["steps"].items():
+        chosen = (entry.get("chosen") or {}).get("id")
+        click.echo(f"  {key}  [{entry['role']}]" + (f"  rules: {entry['why']}" if entry.get("why") else "") + (f"  chosen: {chosen}" if chosen else ""))
+        if (entry.get("trial") or {}).get("input_error"):
+            click.echo(f"      not tested: {entry['trial']['input_error']}")
+        ranked = entry.get("ranking") or O.rank(entry)
+        flags = {o["id"]: o.get("flags", []) for o in entry["options"]}
+        for i, r in enumerate(ranked, 1):
+            fl = ", ".join(f["code"] for f in flags.get(r["id"], []))
+            click.echo(f"      {i}. {r['id']:<16} {r['verdict']}" + (f"  rows {r['rows']}" if r.get("rows") is not None else "")
+                       + (f"  {r['seconds']}s" if r.get("seconds") is not None else "") + (f"  flags: {fl}" if fl else ""))
+        if show and show == key:
+            for o in entry["options"]:
+                click.echo(f"\n      --- {o['id']} ({o.get('approach')}) ---\n" + "\n".join("      " + ln for ln in (o.get("code") or "").splitlines()))
 
 
 @cli.command(name="assist-script")

@@ -57,6 +57,20 @@ def enabled() -> bool:
     return (os.environ.get("ADF2FABRIC_LLM") or "off").strip().lower() in _ON
 
 
+def enabled_for(store: Any, pid: str) -> bool:
+    """On for this project: switched on for the machine (``ADF2FABRIC_LLM=on``), or the project's approved consultation brief says so
+    (Consult: compute.options, 2026-11-23)."""
+    if enabled():
+        return True
+    try:
+        from adf2fabric.agent.consultation import brief_record
+
+        settings = brief_record.approved_settings(store, pid)
+    except Exception:  # noqa: BLE001 - no readable brief: off
+        return False
+    return bool(settings and settings.get("model_options"))
+
+
 def executable() -> Optional[str]:
     configured = os.environ.get("CLAUDE_CLI")
     if configured:
@@ -97,7 +111,9 @@ def parse(stdout: str) -> Answer:
         notes=[str(n) for n in data.get("notes") or [] if str(n).strip()],
         unconverted=[str(n) for n in data.get("unconverted") or [] if str(n).strip()],
         confidence=confidence if confidence in CONFIDENCE else "low",
-        model=next(iter(usage), "") if isinstance(usage, dict) else "",
+        # the model that wrote the answer: the one with the most output tokens (the CLI also runs a small helper model, listed first; until
+        # 2026-11-24 that one was recorded)
+        model=max(usage, key=lambda k: (usage[k] or {}).get("outputTokens", 0) if isinstance(usage[k], dict) else 0, default="") if isinstance(usage, dict) else "",
         cost_usd=envelope.get("total_cost_usd") if isinstance(envelope.get("total_cost_usd"), (int, float)) else None)
 
 

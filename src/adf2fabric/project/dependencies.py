@@ -75,6 +75,7 @@ class MigrationCategory(str, Enum):
     needs_access = "needs_access"  # an identity or network permission is missing
     manual = "manual"  # a person has to decide or do something
     informational = "informational"  # a name or a fact; no migration action
+    resolved_by_conversion = "resolved_by_conversion"  # flagged from the source alone; the conversion no longer needs it (2026-11-25)
 
 
 class AccessStatus(str, Enum):

@@ -71,3 +71,10 @@ Fabric UI, deploy then used the library, and all eight Fabric values equal the A
 `tests/test_hardening.py::test_finished_jobs_are_still_listed_after_a_restart` failed once in a full run and passes alone; not yet explained.
 
 * HDInsight Spark / Spark job definition activities: the activity type is `FabricSparkJobDefinition` (was `SparkJobDefinition`, which failed to start); the converted HDInsight Spark pipeline ran to Completed in Fabric on 2026-11-19 (see docs/workload-migration.md).
+* 2026-11-24 verification run on the live factory and the test workspace (`adf2fabricv1-ui-check`, now the live tests' default project): the source was
+  re-imported (20 pipelines; 4 new); 3 new pipelines and the event-trigger version of `PL_GlobalParams_Test` deployed and ran (Completed; the
+  `Trigger_event` step ran live for the first time), the tumbling-window schedule created disabled. Fixed on the way: `workloads-generate --pipeline`
+  replaced the whole workload manifest (now keeps the other workloads, approvals and Fabric ids); validation did not scan `changeDataCapture/`
+  (reported the file missing) and did not know Fabric's `Cron` schedule type (reported every interval schedule as different). Open, waiting for a
+  person: `PL_GlobalParams_Types_Test` (the workspace's Variable Library lacks 3 new variables; the tool never modifies an existing library) and
+  `PL_HDI_Spark_Test` (its generated Spark job definition awaits approval).

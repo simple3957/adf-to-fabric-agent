@@ -86,9 +86,13 @@ def _record(conv: Any, name: str):
 
 
 def _problems(rec: Any) -> list[str]:
+    from adf2fabric.connections.needs import is_waiting
+
     out = []
     for a in rec.activities:
         if a.status.value not in NEEDS_A_PERSON:
+            continue
+        if is_waiting(a):  # waits for a notebook / Spark job the tool generates and Deploy creates: a corrected source cannot help (2026-11-23)
             continue
         why = [w.message for w in a.warnings if w.impact.value in ("blocker", "manual")] or [a.summary]
         out.append(f"`{a.source_name}` ({a.source_type}) is {a.status.value.replace('_', ' ')}: " + " ".join(dict.fromkeys(why))[:400])
