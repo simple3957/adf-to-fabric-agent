@@ -11,7 +11,8 @@ recommendation and the reason. `brief.ESSENTIAL` lists them, and each is asked o
 | How Fabric reaches the data | `connections.tenancy` (same tenant or different tenants), `connections.credentials` (where secrets come from), `connections.vault_url` |
 | How pipelines reach files | `storage.route`, `storage.lakehouse` |
 | Where notebooks run | `compute.engine`, `compute.paths` (*direct* keeps the generated notebooks' storage paths: Convert's *Translate the code* then does not route them through OneLake shortcuts, 2026-11-25) |
-| What has no Fabric equivalent | `pipelines.unsupported` |
+| Whether a model proposes other versions of translated code | `compute.options` (recommended **off**: *on* sends the script or package to Claude) |
+| Pipelines that cannot be deployed yet | `pipelines.unsupported` |
 | How far to prove it | `validation.depth` |
 
 On the real sample estate (10 pipelines, 4 linked services) that is 6 questions, all pre-answered, against 27 in the full consultation. Every other question has a
@@ -30,6 +31,13 @@ identity or Entra sign-in cannot reach the other side, and the brief lists the o
 Simple mode never repoints storage to a lakehouse nobody chose: it recommends keeping the original connections until a lakehouse exists and is bound
 (`ItemToId lakehouse:<name>`), and it never invents a lakehouse name. Choosing the lakehouse route yourself needs the name, and until that lakehouse is bound
 the converted pipelines hold `<item:lakehouse:NAME>` placeholders and validation says BLOCKED (not FAILED).
+
+**Defaults that protect the client (2026-11-26).**
+
+* `compute.engine` is also asked for Databricks Job and HDInsight Spark activities. They have no Fabric activity that calls their source compute (a Databricks Job is blocked while Spark stays on Databricks; HDInsight Spark always becomes a Spark job definition), so *Move them to Fabric Spark* is recommended for them; nothing is created before a person approves it. With only notebook activities, keeping the source compute is still recommended.
+* `compute.paths` recommends shortcuts only when storage is repointed to a lakehouse; otherwise *direct*, so the recommended answers never conflict.
+* `pipelines.unsupported` asks what to do with pipelines that cannot be deployed yet. The recommendation, *Convert them and report each activity; never deploy them*, keeps them in the conversion (so the report shows every activity) and Deploy refuses each one; *Leave them out of this run* skips converting them. The reason names the pipelines that only wait for a step (`brief.STEP_FIRST`: a Databricks Job, once its notebooks are approved) apart from those that need a redesign.
+* `compute.options` is recommended **off**. Saving the simple consultation records its recommendations, so *on* as the recommendation would have sent client code to the model without anyone choosing it; the option now says what leaves the machine.
 
 Not asked, so using their defaults: `target.git` (commit to the workspace's Git: off) and `security.sensitive` (no data-owner approval gate).
 Provisioning approval, the Spark workload approval and the typed confirmation before a real change are separate safeguards and are unchanged.

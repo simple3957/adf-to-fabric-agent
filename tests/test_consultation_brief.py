@@ -226,13 +226,46 @@ def test_the_settings_carry_where_secrets_come_from_and_the_tenancy():
 
 
 
-def test_conversion_options_are_asked_only_for_translated_scripts_and_recommended_on():
-    """The per-project switch for model-proposed conversion options (2026-11-23): asked when there is a data flow, U-SQL or SSIS activity."""
+def test_conversion_options_are_asked_only_for_translated_scripts_and_stay_off_unless_a_person_chooses_them():
+    """The per-project switch for model-proposed conversion options (2026-11-23): asked when there is a data flow, U-SQL or SSIS activity.
+    Recommended off since 2026-11-26: the simple consultation saves its recommendations, and "on" sends client code to the model."""
     assert "compute.options" not in ids(facts())
     f = facts(activities={"Copy": 3, "DataLakeAnalyticsU-SQL": 1, "ExecuteSSISPackage": 2})
     rs = B.resolve(f, {})
-    assert get(rs, "compute.options").value == "on" and B.settings_from(f, rs).model_options is True
-    assert B.settings_from(f, B.resolve(f, {"compute.options": "off"})).model_options is False
+    assert get(rs, "compute.options").value == "off" and B.settings_from(f, rs).model_options is False  # saving the defaults keeps it off
+    on = next(o for o in get(rs, "compute.options").q.options(f) if o.value == "on")
+    assert "leaves this machine" in on.description and "Claude" in on.label  # the choice says what it sends, and where
+    assert B.settings_from(f, B.resolve(f, {"compute.options": "on"})).model_options is True  # a person can still choose it
+
+
+def test_databricks_job_and_hdinsight_spark_ask_where_spark_runs_and_recommend_fabric():
+    """Before 2026-11-26 the Spark question was asked only for notebook types, so an estate whose Spark work was Databricks Job / HDInsight
+    Spark (the three adf2fabricv1 pipelines) was told 'no Fabric equivalent' and never offered the route that exists."""
+    for t in ("DatabricksJob", "HDInsightSpark"):
+        f = facts(activities={"Copy": 1, t: 2})
+        r = get(B.resolve(f, {}), "compute.engine")
+        assert r.applies and r.value == "fabric" and "only as Fabric notebooks or Spark job definitions" in r.rec.reason
+        keep = next(o for o in r.q.options(f) if o.value == "keep")
+        assert "cannot keep it" in keep.description  # choosing keep says what it costs
+    # notebook activities alone: keeping them where they work is still the recommendation
+    assert get(B.resolve(facts(activities={"DatabricksNotebook": 2}), {}), "compute.engine").value == "keep"
+    # moving them must not make the recommended answers conflict: shortcuts only when storage goes to a lakehouse
+    f = facts(activities={"DatabricksJob": 2}, notebooks_with_storage_paths=2)
+    keep = B.resolve(f, {"storage.route": "connections"})
+    assert not B.conflicts(f, keep) and get(keep, "compute.paths").value == "direct"
+    lake = B.resolve(f, {"storage.route": "lakehouse", "storage.lakehouse": "LH_X"})
+    assert not B.conflicts(f, lake) and get(lake, "compute.paths").value == "shortcuts"
+
+
+def test_pipelines_that_cannot_deploy_are_converted_and_reported_by_default():
+    f = facts(blocked_activities=2, blocked_pipelines=["PL_B", "PL_C"], needs_step={"PL_B": B.STEP_FIRST["DatabricksJob"]})
+    r = get(B.resolve(f, {}), "pipelines.unsupported")
+    assert r.value == "flag" and B.settings_from(f, B.resolve(f, {})).pipelines is None  # nothing is left out: deploy refuses them
+    assert "Deploy the rest" not in " ".join(o.label for o in r.q.options(f))  # the option that suggested they would deploy is gone
+    # the reason tells a pipeline that only waits for a step from one that needs a redesign
+    assert "PL_B wait for a step" in r.rec.reason and "Databricks job" in r.rec.reason and "PL_C have an activity with no automatic" in r.rec.reason
+    held = B.settings_from(f, B.resolve(f, {"pipelines.unsupported": "hold"}))
+    assert held.pipelines == ["PL_A"] and held.hold_blocked == ["PL_B", "PL_C"]
 
 
 def test_the_storage_path_answer_reaches_the_settings_generation_reads():

@@ -31,6 +31,11 @@ Answers = dict[str, AnswerValue]
 EFFECT_LABEL = {"run": "Drives the run", "gate": "Agent stops for a person", "record": "Recorded in the brief"}
 
 NOTEBOOK_TYPES = ("DatabricksNotebook", "DatabricksSparkPython", "DatabricksSparkJar", "SynapseNotebook", "SparkJob")
+# Spark activities with no Fabric activity that keeps calling their source compute (catalog: DatabricksJob is blocked with spark =
+# databricks; HDInsightSpark always becomes a Fabric Spark job definition). They run in Fabric only once their code moves.
+MOVE_ONLY_TYPES = ("DatabricksJob", "HDInsightSpark")
+# Activity types the converter blocks only until a step is done, and what that step is (pipelines.unsupported tells them apart).
+STEP_FIRST = {"DatabricksJob": "its Databricks job's tasks run as Fabric notebooks once Spark moves to Fabric and they are generated and approved"}
 DATAFLOW_TYPES = ("ExecuteDataFlow", "ExecuteWranglingDataflow")
 EVENT_TRIGGERS = ("BlobEventsTrigger", "CustomEventsTrigger")
 
@@ -65,6 +70,8 @@ class Facts:
     calls: dict[str, list[str]] = field(default_factory=dict)  # pipeline -> the pipelines it invokes (they must be deployed first)
     blocked_activities: Optional[int] = None  # activities whose type has no automatic Fabric route (conversion rules)
     blocked_pipelines: list[str] = field(default_factory=list)
+    # blocked pipelines whose every blocked activity only waits for a step (STEP_FIRST): pipeline -> that step, in words
+    needs_step: dict[str, str] = field(default_factory=dict)
     reconstruction_proposals: Optional[int] = None  # safe proposals; None before reconstruction
     notebooks_with_storage_paths: Optional[int] = None  # from the workload manifest; None before assessment
     notebooks_with_secrets: Optional[int] = None
@@ -77,6 +84,11 @@ class Facts:
     @property
     def notebook_activities(self) -> int:
         return sum(self.activities.get(t, 0) for t in NOTEBOOK_TYPES)
+
+    @property
+    def move_only_activities(self) -> int:
+        """Databricks Job and HDInsight Spark activities: they run in Fabric only as Fabric notebooks / Spark job definitions."""
+        return sum(self.activities.get(t, 0) for t in MOVE_ONLY_TYPES)
 
     @property
     def translated_scripts(self) -> int:
@@ -93,7 +105,8 @@ class Facts:
 
     def to_dict(self) -> dict[str, Any]:
         out = {k: v for k, v in self.__dict__.items()}
-        out.update(notebook_activities=self.notebook_activities, event_triggers=self.event_triggers, schedule_triggers=self.schedule_triggers)
+        out.update(notebook_activities=self.notebook_activities, move_only_activities=self.move_only_activities, event_triggers=self.event_triggers,
+                   schedule_triggers=self.schedule_triggers)
         return out
 
 
@@ -144,10 +157,12 @@ def read_facts(store: Any, pid: str, destination: Optional[dict] = None) -> Fact
             return rule is None or rule.strategy == ConversionStrategy.manual
 
         ready = _migrated_notebook_users(store, pid)
-        per = {p.name: sum(1 for a in walk(p.activities) if a.type and no_route(a.type) and not _job_migrated(store, pid, p.name, a, ready))
+        per = {p.name: [a for a in walk(p.activities) if a.type and no_route(a.type) and not _job_migrated(store, pid, p.name, a, ready)]
                for p in d.pipelines}
-        f.blocked_activities = sum(per.values())
-        f.blocked_pipelines = sorted(n for n, k in per.items() if k)
+        f.blocked_activities = sum(len(v) for v in per.values())
+        f.blocked_pipelines = sorted(n for n, v in per.items() if v)
+        f.needs_step = {n: "; ".join(sorted({STEP_FIRST[a.type] for a in v})) for n, v in sorted(per.items())
+                        if v and all(a.type in STEP_FIRST for a in v)}
     except Exception as exc:  # noqa: BLE001 - one unreadable record hides nothing else; it is named, not dropped
         f.unreadable.append(f"the conversion rules ({type(exc).__name__})")
     try:
@@ -254,6 +269,19 @@ def _item_name(text: str) -> Optional[str]:
 
 def _waves(f: Facts) -> int:
     return len(f.pipeline_waves)
+
+
+def _blocked_reason(f: Facts) -> str:
+    """Why the blocked pipelines cannot deploy yet: those that only wait for a step, named with it, apart from those that need a redesign."""
+    waiting = [p for p in f.blocked_pipelines if p in f.needs_step]
+    redesign = [p for p in f.blocked_pipelines if p not in f.needs_step]
+    parts = []
+    if waiting:
+        steps = sorted(set(f.needs_step[p] for p in waiting))
+        parts.append(f"{', '.join(waiting[:5])}{' ...' if len(waiting) > 5 else ''} wait for a step: {'; '.join(steps)}")
+    if redesign:
+        parts.append(f"{', '.join(redesign[:5])}{' ...' if len(redesign) > 5 else ''} have an activity with no automatic Fabric route (a person redesigns it)")
+    return ". ".join(parts) + ". Converting them keeps the per-activity report; Deploy refuses them either way."
 
 
 QUESTIONS: list[Question] = [
@@ -369,24 +397,36 @@ QUESTIONS: list[Question] = [
 
     # ---- compute -----------------------------------------------------------------------------------------------------
     Question("compute.engine", "compute", "Where should the notebooks and Spark jobs run after migration?",
-             "By default the Fabric pipeline keeps calling Databricks / Synapse. Moving them to Fabric Spark generates Fabric notebooks, "
-             "each approved before it is deployed and verified only by a real run.",
+             "By default the Fabric pipeline keeps calling Databricks / Synapse notebooks and Spark activities. A Databricks Job or HDInsight Spark "
+             "activity has no Fabric activity that calls its source compute: it runs in Fabric only as Fabric notebooks / a Spark job definition. "
+             "Moving generates them; a person approves each before Deploy creates it, and only a real run verifies it.",
              "single", True, "run", "Whether Spark workloads are converted to Fabric (workloads-generate) or keep their source compute.",
-             options=lambda f: [O("keep", "Keep the source compute (Databricks / Synapse)", "What conversion does by default."),
-                                O("fabric", "Move them to Fabric Spark", "Approval per workload.")],
-             when=lambda f, a: f.notebook_activities > 0,
-             recommend=lambda f, a: R("keep", f"{plural(f.notebook_activities, 'notebook or Spark activity', 'notebook or Spark activities')}: keep them running where they work "
-                                              "today, move them once the pipelines are proven.")),
+             options=lambda f: [O("keep", "Keep the source compute (Databricks / Synapse)", "What conversion does by default."
+                                  + (f" {plural(f.move_only_activities, 'Databricks Job or HDInsight Spark activity', 'Databricks Job or HDInsight Spark activities')}"
+                                     " cannot keep it, so their pipelines stay undeployable." if f.move_only_activities else "")),
+                                O("fabric", "Move them to Fabric Spark", "Fabric notebooks / Spark job definitions are generated; a person approves each "
+                                                                         "before Deploy creates it.")],
+             when=lambda f, a: f.notebook_activities > 0 or f.move_only_activities > 0,
+             recommend=lambda f, a: R("fabric", f"{plural(f.move_only_activities, 'Databricks Job or HDInsight Spark activity', 'Databricks Job or HDInsight Spark activities')} "
+                                                "run in Fabric only as Fabric notebooks or Spark job definitions. Nothing is created before a person approves it, "
+                                                "and an activity you would rather keep on Databricks can be set per activity in the activity mapping.")
+             if f.move_only_activities else
+             R("keep", f"{plural(f.notebook_activities, 'notebook or Spark activity', 'notebook or Spark activities')}: keep them running where they work "
+                       "today, move them once the pipelines are proven.")),
     Question("compute.options", "compute", "Should a model propose other ways to write the translated code, tested in Fabric?",
              "Data flows, U-SQL scripts and SSIS packages are translated by fixed rules. With this on, a model (Claude) also writes other versions of "
              "each step, and one for every step the rules cannot translate. Every version runs in Fabric on generated rows (no client data), the "
              "tool ranks them, and a person approves the one used. The script or package (no stored secrets) is sent to the model.",
              "single", True, "run", "Whether conversion options are asked of the model and tested (agent/assist/options.py).",
-             options=lambda f: [O("on", "Yes: propose, test in Fabric, a person approves", "The best-tested version is used once approved."),
-                                O("off", "No: fixed rules only", "Steps the rules cannot translate stay for a person.")],
+             options=lambda f: [O("on", "Yes: send the code to a model (Claude) for other versions, test them in Fabric, a person approves",
+                                  "The script or package (stored secrets removed) leaves this machine, and every version runs in Fabric on generated "
+                                  "rows (capacity is used). Only with the client's agreement."),
+                                O("off", "No: fixed rules only", "Nothing leaves this machine. Steps the rules cannot translate stay for a person.")],
              when=lambda f, a: f.translated_scripts > 0,
-             recommend=lambda f, a: R("on", f"{plural(f.translated_scripts, 'data flow, U-SQL or SSIS activity', 'data flow, U-SQL or SSIS activities')}: "
-                                            "tested alternatives give the client the best version, and steps the rules miss get a draft.")),
+             # Off unless a person chooses it (2026-11-26): the simple consultation saves its recommendations, so "on" here would send client
+             # code to the model without anyone deciding to (CLAUDE.md: model assistance is off by default).
+             recommend=lambda f, a: R("off", f"{plural(f.translated_scripts, 'data flow, U-SQL or SSIS activity', 'data flow, U-SQL or SSIS activities')}: "
+                                             "the fixed rules run without the code leaving this machine. Switch this on only with the client's agreement.")),
     Question("compute.code", "compute", "May the agent read the notebook code?",
              "Code is read only with your authorisation: a token named by environment variable, your Azure CLI sign-in, or files you supply.",
              "single", True, "gate", "The agent waits for access to the code.",
@@ -398,7 +438,12 @@ QUESTIONS: list[Question] = [
              "single", True, "run", "Whether workload generation routes storage paths through shortcuts.",
              options=lambda f: [O("shortcuts", "Route through OneLake shortcuts"), O("direct", "Keep the direct paths", "An administrator grants access.")],
              when=lambda f, a: a.get("compute.engine") == "fabric" and bool(f.notebooks_with_storage_paths),
-             recommend=lambda f, a: R("shortcuts", f"{plural(f.notebooks_with_storage_paths or 0, 'notebook')} read storage directly; the Fabric identity often cannot.")),
+             # Shortcuts need the lakehouse route: recommending them while storage keeps its connections made the defaults conflict (2026-11-26).
+             recommend=lambda f, a: R("shortcuts", f"{plural(f.notebooks_with_storage_paths or 0, 'notebook')} read storage directly; the Fabric identity often cannot, "
+                                                   "and the lakehouse chosen above holds the shortcuts.")
+             if a.get("storage.route") == "lakehouse" else
+             R("direct", f"{plural(f.notebooks_with_storage_paths or 0, 'notebook')} read storage directly. Storage keeps its original connections, so no "
+                         "lakehouse holds shortcuts: the notebooks keep their paths, and an administrator gives the Fabric identity access to the storage.")),
     Question("compute.secrets", "compute", "Notebooks read secrets. How should they be handled?",
              "Secret calls are rewritten to Key Vault only with a scope-to-vault map you provide; nothing is copied.",
              "single", True, "record", "The brief.",
@@ -407,13 +452,16 @@ QUESTIONS: list[Question] = [
              recommend=lambda f, a: R("keyvault", "The vault stays the single place secrets live.")),
 
     # ---- pipelines ---------------------------------------------------------------------------------------------------
-    Question("pipelines.unsupported", "pipelines", "Some activities have no Fabric equivalent. How should their pipelines be handled?",
-             "Conversion turns each into an explicit blocker. A person replaces it with a supported activity, a notebook or custom logic.",
-             "single", True, "run", "Whether pipelines with blocked activities are deployed.",
-             options=lambda f: [O("hold", "Hold those pipelines back until redesigned", ", ".join(f.blocked_pipelines[:5])),
-                                O("flag", "Deploy the rest and flag them", "Deploy refuses a pipeline with a blocker anyway.")],
+    Question("pipelines.unsupported", "pipelines", "Some pipelines cannot be deployed yet. What should this migration do with them?",
+             "An activity the converter cannot convert becomes a Fail activity that would stop the run, so Deploy refuses a pipeline that still has "
+             "one. Some only wait for a step (a Databricks Job, once its notebooks are approved); the others need a person to redesign the activity.",
+             "single", True, "run", "Whether those pipelines are converted (and reported activity by activity) or left out of this run.",
+             options=lambda f: [O("flag", "Convert them and report each activity; never deploy them",
+                                  "Deploy refuses each one until the activity is fixed or its step is done."),
+                                O("hold", "Leave them out of this run", "Not converted, so the report has no detail for them: "
+                                  + ", ".join(f.blocked_pipelines[:5]) + (" ..." if len(f.blocked_pipelines) > 5 else ""))],
              when=lambda f, a: bool(f.blocked_activities),
-             recommend=lambda f, a: R("hold", f"{plural(f.blocked_activities or 0, 'activity', 'activities')} in {plural(len(f.blocked_pipelines), 'pipeline')} cannot run as converted.")),
+             recommend=lambda f, a: R("flag", _blocked_reason(f))),
     Question("pipelines.reconstruct", "pipelines", "Discovery found incomplete pipelines. Should the agent's safe proposals be applied?",
              "Proposals fill in what the source leaves out; every inferred element is marked. Fixing the source instead keeps it the single truth.",
              "single", True, "run", "Whether conversion applies the safe reconstruction proposals.",
@@ -704,7 +752,7 @@ def settings_from(facts: Facts, rs: list[Resolved]) -> Settings:
         pipelines = list(a["scope.pipelines"])  # type: ignore[arg-type]
     elif mode == "pilot" and facts.pipeline_waves:
         pipelines = list(facts.pipeline_waves[0])
-    hold = list(facts.blocked_pipelines) if _pick(a, "pipelines.unsupported", "hold") == "hold" and facts.blocked_activities else []
+    hold = list(facts.blocked_pipelines) if _pick(a, "pipelines.unsupported", "flag") == "hold" and facts.blocked_activities else []
     if hold:
         pipelines = [p for p in (pipelines if pipelines is not None else facts.pipelines) if p not in hold]
     depth = _pick(a, "validation.depth", "evidence")
@@ -752,8 +800,8 @@ def conflicts(facts: Facts, rs: list[Resolved]) -> list[str]:
         out.append("The scope is 'selected pipelines' but none is selected.")
     s = settings_from(facts, rs)
     if s.pipelines is not None and not s.pipelines:
-        out.append("Every pipeline in scope is held back (activities with no Fabric equivalent), so there is nothing to convert: change the scope, "
-                   "or choose 'Deploy the rest and flag them'.")
+        out.append("Every pipeline in scope is left out (they cannot be deployed yet), so there is nothing to convert: change the scope, "
+                   "or choose 'Convert them and report each activity'.")
     chosen = set(s.pipelines if s.pipelines is not None else facts.pipelines)
     for caller in sorted(chosen):
         missing = [c for c in facts.calls.get(caller, []) if c not in chosen]

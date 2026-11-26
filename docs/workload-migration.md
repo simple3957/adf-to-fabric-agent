@@ -406,7 +406,7 @@ connection was accepted by Fabric and reached the connection step, which failed 
 ## Conversion options: several versions of each step, tested in Fabric, a person chooses (2026-11-23)
 
 Data flows, U-SQL scripts and SSIS packages are still translated by the fixed rules first. With the model switched on for the project (Consult:
-*Should a model propose other ways to write the translated code, tested in Fabric?*, recommended *Yes*; or `ADF2FABRIC_LLM=on`), each step can also
+*Should a model propose other ways to write the translated code, tested in Fabric?*, recommended *No* since 2026-11-26 because *Yes* sends the code to the model, so a person must choose it; or `ADF2FABRIC_LLM=on`), each step can also
 get **options** (`agent/assist/options.py`):
 
 * a step the rules translate: the rules' version (`rules`) and one model-written alternative in the DataFrame API (`model-dataframe`);

@@ -7,7 +7,9 @@ This is the only stage that writes to Fabric, so it is deliberately separate fro
 * ``apply`` creates a pipeline or, when one with the same display name exists, overwrites its
   definition. It never deletes anything.
 * A pipeline is refused while its JSON still holds unbound placeholders (``<connection:...>``)
-  or failed structural validation, unless the caller explicitly allows unbound ones.
+  or failed structural validation, unless the caller explicitly allows unbound ones. A pipeline
+  holding a Fail activity the converter put where it could not convert one is always refused: it
+  would deploy cleanly and stop every run there.
 * Child pipelines are built first. An ``InvokePipeline`` holds ``<item:pipeline:Child>`` and
   ``<workspace-id>`` placeholders; the deploy orders pipelines so every child exists before its
   parent, then substitutes the child's real Fabric item id and the target workspace id. A parent
@@ -132,13 +134,41 @@ def missing_shortcuts(client: "FabricClient", needed: set[tuple[str, str, str]],
     return problems
 
 
+TOOL_FAIL_PREFIX = "ADF2FABRIC_"  # errorCode of the Fail activity the converter puts where it could not convert one (context.placeholder_component)
+
+
+def tool_fail_placeholders(content: dict) -> list[str]:
+    """Names of the Fail activities the converter left in place of activities it could not convert, at any depth (inside If, Switch,
+    ForEach, Until). A Fail activity authored in ADF keeps its own error code and is not one of them."""
+    found: list[str] = []
+
+    def walk(node: Any) -> None:
+        if isinstance(node, dict):
+            code = (node.get("typeProperties") or {}).get("errorCode") if isinstance(node.get("typeProperties"), dict) else None
+            if node.get("type") == "Fail" and isinstance(code, str) and code.startswith(TOOL_FAIL_PREFIX):
+                found.append(str(node.get("name") or "?"))
+            for v in node.values():
+                walk(v)
+        elif isinstance(node, list):
+            for v in node:
+                walk(v)
+
+    walk((content.get("properties") or {}).get("activities"))
+    return found
+
+
 def preflight(item: DeployItem, allow_unbound: bool = False) -> list[str]:
-    """Reasons this pipeline must not be pushed (empty = ok)."""
+    """Reasons this pipeline must not be pushed (empty = ok). A pipeline the converter could not finish (a Fail placeholder) is refused
+    even with ``allow_unbound``: it would deploy cleanly and then stop every run at that activity."""
     problems: list[str] = []
     if not item.structural_valid:
         problems.append("failed structural validation during conversion")
     if not (item.content.get("properties") or {}).get("activities"):
         problems.append("has no activities")
+    unfinished = tool_fail_placeholders(item.content)
+    if unfinished:
+        problems.append(f"{len(unfinished)} activit{'y' if len(unfinished) == 1 else 'ies'} could not be converted and would stop every run "
+                        f"({', '.join(unfinished[:5])}{' ...' if len(unfinished) > 5 else ''}): see the conversion report")
     tokens = unbound_placeholders(item.content)
     if tokens and not allow_unbound:
         problems.append("unbound placeholders still in the JSON: " + ", ".join(tokens))
