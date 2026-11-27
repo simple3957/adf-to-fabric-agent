@@ -94,6 +94,17 @@ def real_runs_refused(store: Any, pid: str, workspace_id: Optional[str]) -> Opti
     return None
 
 
+def overwrite_check(store: Any, pid: str) -> bool:
+    """Whether deploy must stop before overwriting a pipeline this project did not deploy (Consult: ``target.existing``, 2026-11-27).
+
+    Yes unless an approved, current brief says "Update it from ADF" for a workspace it does not call production. No approved brief: yes,
+    the safe default. One rule for the API's deploy stages and the CLI's deploy."""
+    agreed = approved_settings(store, pid) if store.has_adf_semantic_discovery(pid) else None
+    if agreed is None:
+        return True
+    return bool(agreed.get("check_before_update", True)) or agreed.get("production") is True
+
+
 def save(store: Any, pid: str, data: dict[str, Any]) -> None:
     write_atomic(path(store, pid), json.dumps(data, indent=2, ensure_ascii=False))
 

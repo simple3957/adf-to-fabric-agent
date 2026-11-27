@@ -1289,6 +1289,8 @@ def create_app(settings: Optional[Settings] = None, live: Optional[Container] = 
             raise HTTPException(422, "A lakehouse name uses letters, digits, _ . - only (no spaces or commas).")
         if (body.lakehouse is not None or body.apply_reconstruction is not None) and stage != "convert":
             raise HTTPException(422, "lakehouse and apply_reconstruction apply to the convert stage only.")
+        if body.allow_overwrite and stage not in ("deploy_dry_run", "deploy_apply"):
+            raise HTTPException(422, "allow_overwrite applies to the deploy stages only.")
         if stage == "verify":  # ADF run history is read with the project's own factory: that subscription must be one this caller may use
             from adf2fabric.agent.deployment.verify import Factory
 
@@ -1317,14 +1319,15 @@ def create_app(settings: Optional[Settings] = None, live: Optional[Container] = 
             names = [p.fabric_pipeline_name for p in conv.pipelines if not wanted or p.source_pipeline.lower() in wanted]
             if not names:
                 raise HTTPException(409, "None of the chosen pipelines is converted.")
-            if not deploy_record.dry_run_ok(ctx.c.store.project_dir(slug), ws or "", names, allow_unbound=body.allow_unbound):
+            if not deploy_record.dry_run_ok(ctx.c.store.project_dir(slug), ws or "", names, allow_unbound=body.allow_unbound,
+                                            allow_overwrite=body.allow_overwrite):
                 raise HTTPException(409, "Run a dry run of exactly these pipelines first, with the same options (it must finish with nothing refused, within the last hour).")
             from adf2fabric.agent.workloads import lifecycle as wl
 
             if wl.notebooks_to_create(ctx.c.store, slug, ws or "", body.pipelines):
                 ctx.require(P.provision_approve)  # creating a generated notebook records the caller as accepting it, as Create does
-        if stage == "deploy_apply" and body.allow_unbound:
-            ctx.require(P.migration_execute)
+        if stage == "deploy_apply" and (body.allow_unbound or body.allow_overwrite):
+            ctx.require(P.migration_execute)  # overwriting a pipeline someone else made is a decision, like pushing unbound connections
         if body.run:
             if stage != "verify":
                 raise HTTPException(422, "run applies to the verify stage only.")

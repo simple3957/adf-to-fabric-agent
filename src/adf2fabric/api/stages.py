@@ -529,6 +529,12 @@ def _run_stage(c: Container, session: Session, pid: str, stage: str, log: Log, o
     if not items:
         raise StageError("Nothing to deploy.", ["Run the convert stage first."])
     held = {**waiting, **blocked}  # fabric pipeline name -> why it is not pushed in this call
+    from adf2fabric.agent.consultation import brief_record as _brief
+
+    overwrite = bool(options.get("allow_overwrite"))
+    # A same-name pipeline this project did not deploy is refused unless a person confirmed overwriting it, or the brief says "update"
+    # outside production (2026-11-27: the Consult answer was asked but never read; deploy overwrote silently).
+    owned = None if overwrite or not _brief.overwrite_check(c.store, pid) else deploy_record.deployed_here(c.store.project_dir(pid), workspace)
     try:
         token = c.fabric_token(session)
         from adf2fabric.agent.conversion import variable_library
@@ -536,7 +542,7 @@ def _run_stage(c: Container, session: Session, pid: str, stage: str, log: Log, o
         lib_results: list = []
         results = deploy(FabricClient(token), workspace, [i for i in items if i.name not in held],
                          apply=stage == "deploy_apply", allow_unbound=bool(options.get("allow_unbound")),
-                         libraries=variable_library.load(c.store.conversion_dir(pid)), library_results=lib_results)
+                         libraries=variable_library.load(c.store.conversion_dir(pid)), library_results=lib_results, owned=owned)
     except DeployError as exc:
         raise StageError(str(exc)) from None
     from adf2fabric.agent.deployment.fabric_deploy import DeployResult
@@ -549,7 +555,7 @@ def _run_stage(c: Container, session: Session, pid: str, stage: str, log: Log, o
         readback = _read_back(c, session, pid, workspace, log)
     else:
         deploy_record.note_dry_run(c.store.project_dir(pid), workspace, [i.name for i in items], sum(1 for r in results if r.action in ("failed", "refused")),
-                                   allow_unbound=bool(options.get("allow_unbound")))
+                                   allow_unbound=bool(options.get("allow_unbound")), allow_overwrite=overwrite)
     from adf2fabric.project import bindings as bindings_mod
 
     from adf2fabric.agent.consultation import brief_record
@@ -557,8 +563,12 @@ def _run_stage(c: Container, session: Session, pid: str, stage: str, log: Log, o
     note = None  # another workspace's ids are refused before deploying
     refused = brief_record.workspace_mismatch(c.store, pid, workspace) if stage == "deploy_dry_run" else None
     warnings = ([f"The real deploy to this workspace will be refused: {refused}"] if refused else []) + ([note] if note else [])
+    from adf2fabric.agent.deployment.fabric_deploy import OVERWRITE_PROBLEM
+
     return {"applied": stage == "deploy_apply",
             "results": [{"name": r.name, "action": r.action, "detail": r.detail, "children": r.children}
                         for r in results],
+            # same-name pipelines this project did not deploy: the UI offers to overwrite them after a person checked them in Fabric
+            "not_ours": sorted(r.name for r in results if r.action == "refused" and OVERWRITE_PROBLEM in (r.detail or "")),
             "libraries": [{"name": lr.name, "action": lr.action, "detail": lr.detail} for lr in lib_results],
             "warnings": warnings, "readback": readback}

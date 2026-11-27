@@ -538,6 +538,9 @@ def deploy(api: ApiClient, pid: str, dest: dict, conversion: dict | None, result
                                help="A caller is refused unless every child is selected or already in the workspace.")
         unbound = st.checkbox("Allow unbound connections (not recommended)", value=False, key="dep-unbound",
                               help="Deploys pipelines whose connections aren't set yet. They won't run until fixed.")
+        overwrite = st.checkbox("Overwrite pipelines this project did not deploy", value=False, key="dep-overwrite",
+                                help="A pipeline of the same name made by hand in Fabric, or by another project, is replaced. Check it in Fabric "
+                                     "first: what was changed there is lost. Pipelines this project deployed before are always updated.")
     refused = (read(api, "brief", pid) or {}).get("deploy_refused") or ""
     if refused:  # the server refuses the real deploy for this workspace: say so before the dry run, not after the last click
         st.error("The real deploy to this workspace will be refused. " + refused)
@@ -549,11 +552,16 @@ def deploy(api: ApiClient, pid: str, dest: dict, conversion: dict | None, result
     if st.session_state.pop("dep-autorun", False):
         stage = "deploy_dry_run"
     refused = [r["name"] for r in (result or {}).get("results", []) if r.get("action") in ("failed", "refused")]
-    sig = (tuple(sorted(pipes)), bool(children), bool(unbound))
+    sig = (tuple(sorted(pipes)), bool(children), bool(unbound), bool(overwrite))
     stale_dry = bool(result) and not result.get("applied") and st.session_state.get("deploy_sig", {}).get(pid) != sig
     dry_done = bool(result) and not refused and not stale_dry  # the server wants a dry run of these pipelines and options with nothing refused
     if stale_dry:
         st.info("The scope or options changed since the last dry run. Run the dry run again before deploying.")
+    not_ours = (result or {}).get("not_ours") or []
+    if result and not result.get("applied") and not_ours:
+        st.warning(f"{len(not_ours)} pipeline(s) already exist in the workspace and were not deployed by this project: "
+                   f"{', '.join(not_ours[:6])}{' …' if len(not_ours) > 6 else ''}. Deploying would replace them. Check them in Fabric; to replace "
+                   "them, tick 'Overwrite pipelines this project did not deploy' and run the dry run again. Otherwise leave them out.")
     if result and not result.get("applied") and refused:
         st.warning(f"The dry run refused {len(refused)} pipeline(s): {', '.join(refused[:4])}{f' and {len(refused) - 4} more' if len(refused) > 4 else ''}. Fix the cause shown below (usually an unbound connection) "
                    "and run the dry run again; the real deploy unlocks only after a clean one.")
@@ -588,7 +596,7 @@ def deploy(api: ApiClient, pid: str, dest: dict, conversion: dict | None, result
             st.rerun()
     if stage:
         job = run_job(lambda: api.run_stage(pid, stage, pipelines=pipes, with_children=children, allow_unbound=unbound, confirm=(stage == "deploy_apply"),
-                                            idempotency_key=intent(stage)),
+                                            idempotency_key=intent(stage), allow_overwrite=overwrite),
                       "Deploy (dry run)" if stage == "deploy_dry_run" else "Deploy", intent_name=stage)
         if job and job["state"] == "succeeded":
             st.session_state.setdefault("deploy", {})[pid] = job["result"]

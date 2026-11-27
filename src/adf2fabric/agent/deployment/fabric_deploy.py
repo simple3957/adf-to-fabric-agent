@@ -508,14 +508,30 @@ def deploy_copy_jobs(client: FabricClient, workspace: str, jobs: list[tuple[str,
     return out
 
 
+OVERWRITE_PROBLEM = "already in the workspace and not deployed by this project"
+
+
+def overwrite_problem(name: str, existing_id: Optional[str], owned: Optional[set[str]]) -> Optional[str]:
+    """Why deploying ``name`` must stop, when it would overwrite a pipeline this project did not deploy; else None.
+
+    ``owned`` holds the (lower-case) names this project deployed to the workspace before (the deploy record); None means overwriting
+    is allowed (the brief says "update" outside production, or a person confirmed it). A pipeline made by hand in Fabric, or by another
+    project, with the same name would otherwise be replaced without anyone seeing it (2026-11-27)."""
+    if owned is None or not existing_id or name.lower() in owned:
+        return None
+    return (f"'{name}' is {OVERWRITE_PROBLEM}: deploying would replace its definition. Check it in Fabric, then confirm overwriting "
+            "(UI: 'Overwrite pipelines this project did not deploy'; CLI: --overwrite-existing)")
+
+
 def deploy(client: FabricClient, workspace: str, items: list[DeployItem], *, apply: bool,
            allow_unbound: bool = False, libraries: Optional[dict[str, dict[str, str]]] = None,
-           library_results: Optional[list[LibraryResult]] = None) -> list[DeployResult]:
+           library_results: Optional[list[LibraryResult]] = None, owned: Optional[set[str]] = None) -> list[DeployResult]:
     """Plan (apply=False) or perform (apply=True) the deployment, children first.
 
     Per-item failures do not stop the rest, but a pipeline whose child failed or is unavailable is refused. The Variable Libraries
     the pipelines read (``libraries``: name -> definition parts, from the conversion) are handled first, and their outcomes are
-    appended to ``library_results``.
+    appended to ``library_results``. With ``owned`` (names this project deployed here before), a pipeline that exists in the workspace
+    but is not among them is refused instead of overwritten (``overwrite_problem``).
     """
     if not _GUID.match(workspace or ""):
         raise DeployError("The workspace id must be a GUID (Fabric workspace settings > About).")
@@ -548,12 +564,15 @@ def deploy(client: FabricClient, workspace: str, items: list[DeployItem], *, app
         problems += preflight(resolved, allow_unbound)
         problems += [lib_broken[low] for low in sorted(library_needs([item])) if low in lib_broken]
         problems += missing_shortcuts(client, lakehouse_shortcuts(resolved.content), shortcut_cache)
+        item_id = existing.get(item.name.lower())
+        foreign = overwrite_problem(item.name, item_id, owned)
+        if foreign:
+            problems.append(foreign)
         if problems:
             unavailable.add(item.name.lower())
             results.append(DeployResult(item.name, "refused", problems=problems, children=children,
                                         detail="not pushed: " + "; ".join(problems)))
             continue
-        item_id = existing.get(item.name.lower())
         action = "update" if item_id else "create"
         if not apply:
             planned.add(item.name.lower())

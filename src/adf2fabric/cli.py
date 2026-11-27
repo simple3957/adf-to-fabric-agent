@@ -1684,6 +1684,9 @@ def reconstruct(project_name: str) -> None:
               help="Also deploy the pipelines a selected pipeline invokes (transitively), children first.")
 @click.option("--allow-unbound", is_flag=True,
               help="Push even with <connection:...> placeholders left (bind them in Fabric afterwards).")
+@click.option("--overwrite-existing", "overwrite_existing", is_flag=True,
+              help="Overwrite same-name pipelines in the workspace that this project did not deploy. Without it they are refused and "
+                   "named (unless the approved brief says 'Update it from ADF' for a workspace it does not call production).")
 @click.option("--schedules", "schedules", is_flag=True,
               help="Also create the Fabric schedules generated from ADF triggers (created DISABLED; never duplicated).")
 @click.option("--schedules-only", "schedules_only", is_flag=True,
@@ -1712,7 +1715,7 @@ def reconstruct(project_name: str) -> None:
               help="Actually create/overwrite pipelines in Fabric. Without it this is a dry run (read-only).")
 @_audited("deploy")
 def deploy_cmd(project_name: str, workspace_id: str, pipelines: tuple[str, ...], with_children: bool,
-               allow_unbound: bool, schedules: bool, schedules_only: bool, enable_schedules: bool, triggers: bool, triggers_only: bool,
+               allow_unbound: bool, overwrite_existing: bool, schedules: bool, schedules_only: bool, enable_schedules: bool, triggers: bool, triggers_only: bool,
                bridge_identity: str, bridge_client_id: str | None, copy_jobs: bool, copy_jobs_only: bool, apply_: bool, auth: str,
                **auth_env: str | None) -> None:
     """Deploy converted pipelines to a Fabric workspace (dry run unless --apply)."""
@@ -1782,18 +1785,23 @@ def deploy_cmd(project_name: str, workspace_id: str, pipelines: tuple[str, ...],
         client = FabricClient(fabric_token)
         from adf2fabric.agent.conversion import variable_library
 
+        from adf2fabric.agent.deployment import record as deploy_record
+
+        pdir = store.project_dir(slugify(project_name))
+        # the same rule as the API's deploy stages: a same-name pipeline this project did not deploy is refused unless confirmed
+        from adf2fabric.agent.consultation import brief_record as _brief
+
+        check = not overwrite_existing and _brief.overwrite_check(store, slugify(project_name))
+        owned = deploy_record.deployed_here(pdir, workspace_id) if check else None
         lib_results: list = []
         results = [] if no_pipelines else deploy(client, workspace_id, items, apply=apply_, allow_unbound=allow_unbound,
-                                                   libraries=variable_library.load(base), library_results=lib_results)
+                                                   libraries=variable_library.load(base), library_results=lib_results, owned=owned)
         if results:  # the same record the API stage keeps: where each pipeline was last deployed, which the Report and the UI read
-            from adf2fabric.agent.deployment import record as deploy_record
-
-            pdir = store.project_dir(slugify(project_name))
             if apply_:
                 deploy_record.note_apply(pdir, workspace_id, results)
             else:
                 deploy_record.note_dry_run(pdir, workspace_id, [i.name for i in items], sum(1 for r in results if r.action in ("failed", "refused")),
-                                           allow_unbound=allow_unbound)
+                                           allow_unbound=allow_unbound, allow_overwrite=overwrite_existing)
             if apply_:
                 _explain_pipelines(store, project_name, workspace_id)
     except (DeployError, CredentialUnavailable) as exc:

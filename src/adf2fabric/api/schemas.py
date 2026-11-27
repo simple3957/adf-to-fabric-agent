@@ -139,6 +139,7 @@ class StageBody(_In):
     workspace_id: Optional[str] = None
     with_children: bool = False
     allow_unbound: bool = False
+    allow_overwrite: bool = False  # deploy: overwrite same-name pipelines this project did not deploy (when the brief asks for a check)
     confirm: bool = False  # required by stages that change the target (deploy_apply)
     validate_stages: list[str] = Field(default_factory=list, max_length=4)  # validate stage: static | api | deployment | runtime
     lakehouse: Optional[str] = Field(default=None, max_length=256)  # convert: repoint ADLS datasets to this lakehouse; "" = keep connections; None = follow the brief

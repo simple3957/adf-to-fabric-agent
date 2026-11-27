@@ -226,6 +226,8 @@ def _settings(brief: dict) -> None:
             ("Repoint storage to lakehouse", s.get("lakehouse") or "No (keep connections)"),
             ("Apply reconstruction proposals", "Yes" if s.get("apply_reconstruction") else "No"),
             ("Notebooks to Fabric Spark", "Yes" if s.get("workloads_to_fabric") else "No (keep the source compute)"),
+            ("Same-name pipelines this project did not deploy", "Checked by a person before Deploy overwrites them"
+             if s.get("check_before_update", True) or production else "Overwritten by Deploy"),
             # The UI's Deploy creates pipelines only: schedules, Copy jobs, event bridges and Git commits are CLI steps (2026-11-27: this said
             # "Created switched off" although nothing here created them).
             ("Schedules", "Switched off, by the CLI: `adf2fabric deploy --schedules` (not created by Deploy here)" if s.get("schedules") else "Left out"),
