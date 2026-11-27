@@ -75,6 +75,7 @@ class Facts:
     reconstruction_proposals: Optional[int] = None  # safe proposals; None before reconstruction
     notebooks_with_storage_paths: Optional[int] = None  # from the workload manifest; None before assessment
     notebooks_with_secrets: Optional[int] = None
+    fabric_runs: Optional[int] = None  # pipelines with a recorded Fabric run that vouches for what is deployed in the chosen workspace; None = not known
     fabric_workspace: Optional[str] = None  # the destination chosen on the Connections step
     lakehouse_bound: Optional[str] = None  # a lakehouse bound in the resolutions
     invoke_connection_bound: bool = False
@@ -177,6 +178,14 @@ def read_facts(store: Any, pid: str, destination: Optional[dict] = None) -> Fact
             f.notebooks_with_secrets = sum(1 for w in ws if any("secret" in x.code for x in w.findings))
     except Exception as exc:  # noqa: BLE001 - one unreadable record hides nothing else; it is named, not dropped
         f.unreadable.append(f"the workload manifest ({type(exc).__name__})")
+    try:  # read-only: the run-and-compare record, as evidence about what is deployed now in the chosen workspace
+        from adf2fabric.agent.deployment import verify as verify_mod
+
+        ws = str((destination or {}).get("workspace_id") or "")
+        runs = verify_mod.current_record(store.project_dir(pid), ws)
+        f.fabric_runs = sum(1 for e in runs.values() if isinstance(e, dict) and e.get("verdict") not in (None, "not_run"))
+    except Exception as exc:  # noqa: BLE001 - one unreadable record hides nothing else; it is named, not dropped
+        f.unreadable.append(f"the run-and-compare record ({type(exc).__name__})")
     try:
         res = store.conversion_dir(pid) / "resolutions.json"
         entries = json.loads(res.read_text(encoding="utf-8")) if res.exists() else []
@@ -271,6 +280,18 @@ def _waves(f: Facts) -> int:
     return len(f.pipeline_waves)
 
 
+def _depth_options(f: Facts) -> list[Option]:
+    """Validation depths. Comparing recorded runs is offered only when a run exists to compare (or when that is not known)."""
+    runs = ("Read-only. " + (f"{f.fabric_runs} of {plural(len(f.pipelines), 'pipeline')} have a recorded Fabric run in this workspace."
+                             if f.fabric_runs is not None else "Needs Fabric runs that were already recorded."))
+    out = [O("static", "Static checks only", "Nothing is read from Fabric."),
+           O("deployed", "Static, API and deployment checks", "Read-only. Proves what is deployed, not that it runs.")]
+    if f.fabric_runs != 0:
+        out.append(O("evidence", "Also compare recorded runs with ADF", runs))
+    out.append(O("run", "Also run chosen pipelines in Fabric and compare", "Real runs: they read and write data. Never in a production workspace."))
+    return out
+
+
 def _blocked_reason(f: Facts) -> str:
     """Why the blocked pipelines cannot deploy yet: those that only wait for a step, named with it, apart from those that need a redesign."""
     waiting = [p for p in f.blocked_pipelines if p in f.needs_step]
@@ -285,6 +306,14 @@ def _blocked_reason(f: Facts) -> str:
 
 
 QUESTIONS: list[Question] = [
+    # ---- first: production or not, which the scope and validation recommendations follow (2026-11-27) -------------------------------
+    Question("target.production", "target", "Is the chosen Fabric workspace used for production?",
+             "Fabric does not say reliably whether a workspace is production, so a person answers. In production the tool never starts a real run, "
+             "and a pilot of the first wave is recommended before the rest.",
+             "single", True, "run", "Whether real runs may be started, and which scope is recommended.",
+             options=lambda f: [O("no", "No: development or test", "Real runs can be allowed under validation."),
+                                O("yes", "Yes: production", "The tool never starts a real run here; prove a pilot first.")],
+             when=lambda f, a: len(f.pipelines) > 0),
     # ---- scope -------------------------------------------------------------------------------------------------------
     Question("scope.mode", "scope", "What is the migration scope?",
              "A pilot moves the first wave of pipelines (those no other pipeline calls first), so the approach is proven before the rest.",
@@ -295,7 +324,10 @@ QUESTIONS: list[Question] = [
                                   f"{plural(len(f.pipeline_waves[0]), 'pipeline')} in wave 1 of {len(f.pipeline_waves)}." if f.pipeline_waves
                                   else "Needs the dependency inventory (Review step).")],
              when=lambda f, a: len(f.pipelines) > 0,
-             recommend=lambda f, a: R("pilot", f"{plural(len(f.pipelines), 'pipeline')} in {plural(_waves(f), 'wave')}: prove the approach on the first wave first.")
+             recommend=lambda f, a: R("pilot", f"A production workspace: prove the approach on the first wave ({plural(len(f.pipeline_waves[0]), 'pipeline')}) "
+                                               "before the rest.")
+             if a.get("target.production") == "yes" and f.pipeline_waves else
+             R("pilot", f"{plural(len(f.pipelines), 'pipeline')} in {plural(_waves(f), 'wave')}: prove the approach on the first wave first.")
              if (len(f.pipelines) > 50 or _waves(f) > 4) and f.pipeline_waves
              else R("all", f"{plural(len(f.pipelines), 'pipeline')} is a size one migration handles, children before callers.")),
     Question("scope.pipelines", "scope", "Which pipelines should this migration move?",
@@ -559,11 +591,22 @@ QUESTIONS: list[Question] = [
              "Static checks re-read source and generated files. API and deployment checks read the workspace. Run evidence compares recorded "
              "Fabric runs with ADF. Running pipelines starts real work in Fabric. Performance is not measured.",
              "single", True, "run", "Which validation stages run, and whether real runs may be started.",
-             options=lambda f: [O("static", "Static checks only", "Nothing is read from Fabric."),
-                                O("deployed", "Static, API and deployment checks", "Read-only."),
-                                O("evidence", "Also compare recorded runs with ADF", "Read-only."),
-                                O("run", "Also run chosen pipelines in Fabric and compare", "Real runs: they read and write data.")],
-             recommend=lambda f, a: R("evidence", "Proves the pipelines with runs that already happened, without starting anything that writes data.")),
+             options=lambda f: _depth_options(f),
+             # Deployment checks first (2026-11-27): comparing recorded runs proves nothing until Fabric runs exist, and deploying is not running.
+             recommend=lambda f, a: R("evidence", f"{f.fabric_runs} of {plural(len(f.pipelines), 'pipeline')} have a recorded Fabric run in this "
+                                                  "workspace: compare them with ADF without starting anything that writes data.")
+             if f.fabric_runs else
+             R("deployed", "No pipeline has a recorded Fabric run in this workspace yet, so there is nothing to compare: check what is deployed "
+                           "(read-only). A deployed pipeline is not a proven one until a run matches ADF.")),
+    Question("validation.run_targets", "validation", "While ADF still runs, where may the tool's test runs in Fabric write?",
+             "A converted pipeline writes to the same tables and files as its ADF original, so a test run while ADF still runs can load data twice "
+             "or move a watermark twice. The tool cannot check where a connection points: this records who said it is safe, and real runs are "
+             "refused until it is answered.",
+             "single", True, "run", "Whether real runs may be started.",
+             options=lambda f: [O("nonprod", "Only to non-production data", "The Fabric connections point at test copies, not the data ADF loads."),
+                                O("adf_stopped", "The same data as ADF, only for pipelines whose ADF trigger is stopped first",
+                                  "Name only those pipelines when you run.")],
+             when=lambda f, a: a.get("validation.depth") == "run"),
     Question("validation.tolerance", "validation", "What reconciliation tolerance is acceptable?",
              "Run comparison checks status, Copy row counts and Lookup results exactly.", "single", False, "record", "The brief.",
              options=lambda f: [O("exact", "Exact match"), O("numeric", "An approved numeric tolerance"), O("business", "A business-defined tolerance")],
@@ -619,6 +662,7 @@ def simple() -> bool:
 # The main points the project cannot choose for itself. Every other question has a safe default and stays in the full consultation
 # (ADF2FABRIC_CONSULT=full). A question listed here is still asked only when discovery found what it is about.
 ESSENTIAL = frozenset({
+    "target.production",                                                        # production or not: no real runs there, a pilot first
     "scope.mode", "scope.pipelines",                                            # what moves
     "connections.tenancy", "connections.credentials", "connections.vault_url",  # how Fabric reaches the data, and where the secrets come from
     "storage.route", "storage.lakehouse",                                       # how pipelines reach files
@@ -626,6 +670,7 @@ ESSENTIAL = frozenset({
     "compute.options",                                                          # whether a model proposes and tests other conversions
     "pipelines.unsupported",                                                    # what to do with what has no Fabric equivalent
     "validation.depth",                                                         # how far to prove it, and whether real runs may start
+    "validation.run_targets",                                                   # where test runs may write while ADF still runs
 })
 
 
@@ -704,6 +749,8 @@ class Settings:
     gates: list[str]
     model_options: bool = False  # a model proposes conversion options, tested in Fabric, a person approves (compute.options)
     notebook_paths: Optional[str] = None  # compute.paths as answered: "shortcuts" | "direct"; None when the question was not asked
+    production: Optional[bool] = None  # target.production: True = production, False = development / test, None = not answered
+    run_targets: Optional[str] = None  # validation.run_targets: where test runs may write ("nonprod" | "adf_stopped"); None = not answered
 
     def to_dict(self) -> dict[str, Any]:
         return dict(self.__dict__)
@@ -755,9 +802,12 @@ def settings_from(facts: Facts, rs: list[Resolved]) -> Settings:
     hold = list(facts.blocked_pipelines) if _pick(a, "pipelines.unsupported", "flag") == "hold" and facts.blocked_activities else []
     if hold:
         pipelines = [p for p in (pipelines if pipelines is not None else facts.pipelines) if p not in hold]
-    depth = _pick(a, "validation.depth", "evidence")
+    depth = _pick(a, "validation.depth", "deployed")
     stages = {"static": ["static"], "deployed": ["static", "api", "deployment"]}.get(depth, ["static", "api", "deployment", "runtime"])
-    real = depth == "run" and _pick(a, "security.sensitive", "none") != "blocked"
+    production = {"yes": True, "no": False}.get(str(a.get("target.production") or ""))
+    run_targets = a.get("validation.run_targets") if a.get("validation.run_targets") in ("nonprod", "adf_stopped") else None
+    # A real run writes data: never in production, and only once someone has said where test runs may write (2026-11-27).
+    real = (depth == "run" and _pick(a, "security.sensitive", "none") != "blocked" and production is not True and run_targets is not None)
     to_fabric = _pick(a, "compute.engine", "keep") == "fabric"
     prereq: list[str] = []
     secrets_from = _pick(a, "connections.credentials", "person")
@@ -787,13 +837,17 @@ def settings_from(facts: Facts, rs: list[Resolved]) -> Settings:
                     validate_stages=stages, allow_real_runs=real, check_before_update=_pick(a, "target.existing", "check") == "check",
                     secrets_from=secrets_from, key_vault_url=vault_url, cross_tenant=cross_tenant, prerequisites=prereq, gates=gates,
                     model_options=_pick(a, "compute.options", "off") == "on",
-                    notebook_paths=a.get("compute.paths") if a.get("compute.paths") in ("shortcuts", "direct") else None)
+                    notebook_paths=a.get("compute.paths") if a.get("compute.paths") in ("shortcuts", "direct") else None,
+                    production=production, run_targets=run_targets)
 
 
 def conflicts(facts: Facts, rs: list[Resolved]) -> list[str]:
     """Answers that cannot all be carried out together."""
     a = effective_answers(rs)
     out: list[str] = []
+    if a.get("validation.depth") == "run" and a.get("target.production") == "yes":
+        out.append("Validation is set to start real runs, but the workspace is production, where the tool never starts one: choose a read-only depth, "
+                   "or run the pipelines in a development or test workspace.")
     if a.get("validation.depth") == "run" and a.get("security.sensitive") == "blocked":
         out.append("Validation is set to start real runs, but real runs are blocked until a data owner approves: choose a read-only depth, or lift the restriction.")
     if a.get("scope.mode") == "selected" and not a.get("scope.pipelines"):

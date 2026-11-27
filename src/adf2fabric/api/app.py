@@ -62,8 +62,8 @@ _ZIP_MAGIC = (b"PK\x03\x04", b"PK\x05\x06")
 _FIELD = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
 _LS = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 _.\-]{0,127}$")
 MAX_PENDING_UPLOADS = 5
-RUNS_NOT_ALLOWED = ("The approved consultation brief does not allow real runs (validation depth, or data restrictions). "
-                    "Change the brief on the Consult step to allow them.")
+RUNS_NOT_ALLOWED = ("The approved consultation brief does not allow real runs: the validation depth does not include them, the workspace is "
+                    "production, nobody has said where test runs may write, or data restrictions apply. Change it on the Consult step.")
 
 # the permission each migration stage needs (the stage route re-checks against this, on top of its baseline)
 STAGE_PERMISSION = {"discovery": P.discovery_run, "semantic": P.discovery_run, "dependencies": P.discovery_run, "reconstruct": P.discovery_run,

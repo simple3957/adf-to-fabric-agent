@@ -90,7 +90,7 @@ def test_scope_answers_set_the_pipelines_the_run_takes():
 def test_storage_compute_and_validation_answers_map_to_real_options():
     f = facts(activities={"DatabricksNotebook": 1}, notebooks_with_storage_paths=1)
     s = B.settings_from(f, B.resolve(f, {"storage.route": "lakehouse", "storage.lakehouse": " LH_X ", "compute.engine": "fabric",
-                                         "compute.paths": "shortcuts", "validation.depth": "run"}))
+                                         "compute.paths": "shortcuts", "validation.depth": "run", "validation.run_targets": "nonprod"}))
     assert s.lakehouse == "LH_X" and s.workloads_to_fabric and s.route_notebook_paths and s.allow_real_runs
     assert s.validate_stages == ["static", "api", "deployment", "runtime"]
     s2 = B.settings_from(f, B.resolve(f, {"storage.route": "connections", "validation.depth": "run", "security.sensitive": "blocked"}))
@@ -180,7 +180,7 @@ def test_a_scope_that_leaves_out_a_pipeline_the_chosen_one_calls_is_a_conflict()
 
 
 def test_the_default_consultation_asks_the_main_points_only():
-    assert B.ESSENTIAL == {"scope.mode", "scope.pipelines", "connections.tenancy", "connections.credentials", "connections.vault_url",
+    assert B.ESSENTIAL == {"target.production", "validation.run_targets", "scope.mode", "scope.pipelines", "connections.tenancy", "connections.credentials", "connections.vault_url",
                            "storage.route", "storage.lakehouse", "compute.engine", "compute.paths", "compute.options", "pipelines.unsupported",
                            "validation.depth"}
     assert B.ESSENTIAL <= {q.id for q in B.QUESTIONS}
@@ -275,3 +275,45 @@ def test_the_storage_path_answer_reaches_the_settings_generation_reads():
     routed = B.settings_from(f, B.resolve(f, {"compute.engine": "fabric", "compute.paths": "shortcuts"}))
     assert direct.notebook_paths == "direct" and routed.notebook_paths == "shortcuts"
     assert B.settings_from(f, B.resolve(f, {"compute.engine": "keep"})).notebook_paths is None  # not asked: no answer to follow
+
+
+# ---- production, test-run writes and validation evidence (2026-11-27) -----------------------------------------------------
+
+
+def test_production_is_asked_first_and_nobody_answers_it_for_a_person():
+    rs = B.resolve(facts(), {})
+    assert [r.q.id for r in rs if r.applies][0] == "target.production"
+    r = get(rs, "target.production")
+    assert r.applies and r.value is None and r.source == "open" and r.q.required  # no recommendation: a person says it
+    assert B.counts(facts(), rs)["need_person"] >= 1  # the simple consultation stays a draft until it is answered
+
+
+def test_a_production_workspace_gets_a_pilot_and_never_a_real_run():
+    f = facts()
+    prod = B.resolve(f, {"target.production": "yes"})
+    assert get(prod, "scope.mode").value == "pilot" and "production" in get(prod, "scope.mode").rec.reason
+    s = B.settings_from(f, B.resolve(f, {"target.production": "yes", "validation.depth": "run", "validation.run_targets": "nonprod"}))
+    assert s.production is True and not s.allow_real_runs
+    assert any("production" in c for c in B.conflicts(f, B.resolve(f, {"target.production": "yes", "validation.depth": "run"})))
+    dev = B.settings_from(f, B.resolve(f, {"target.production": "no", "validation.depth": "run", "validation.run_targets": "adf_stopped"}))
+    assert dev.production is False and dev.allow_real_runs and dev.run_targets == "adf_stopped"
+
+
+def test_real_runs_wait_until_someone_says_where_test_runs_may_write():
+    f = facts()
+    assert "validation.run_targets" not in ids(f) and "validation.run_targets" in ids(f, {"validation.depth": "run"})
+    rs = B.resolve(f, {"target.production": "no", "validation.depth": "run"})
+    assert get(rs, "validation.run_targets").value is None and not B.settings_from(f, rs).allow_real_runs
+
+
+def test_validation_starts_with_deployment_checks_and_compares_runs_only_when_there_are_some():
+    none_yet = facts(fabric_runs=0)
+    r = get(B.resolve(none_yet, {}), "validation.depth")
+    assert r.value == "deployed" and "evidence" not in {o.value for o in r.q.options(none_yet)}  # nothing to compare: not offered
+    assert B.settings_from(none_yet, B.resolve(none_yet, {})).validate_stages == ["static", "api", "deployment"]
+    some = facts(fabric_runs=2)
+    r = get(B.resolve(some, {}), "validation.depth")
+    ev = next(o for o in r.q.options(some) if o.value == "evidence")
+    assert r.value == "evidence" and "2 of 3 pipelines have a recorded Fabric run" in ev.description
+    run = next(o for o in r.q.options(some) if o.value == "run")
+    assert "write data" in run.description  # the option that writes says so

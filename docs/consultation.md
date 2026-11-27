@@ -7,13 +7,14 @@ recommendation and the reason. `brief.ESSENTIAL` lists them, and each is asked o
 
 | Main point | Question ids |
 | --- | --- |
+| Production or not (asked first, never pre-answered) | `target.production` |
 | What moves | `scope.mode`, `scope.pipelines` |
 | How Fabric reaches the data | `connections.tenancy` (same tenant or different tenants), `connections.credentials` (where secrets come from), `connections.vault_url` |
 | How pipelines reach files | `storage.route`, `storage.lakehouse` |
 | Where notebooks run | `compute.engine`, `compute.paths` (*direct* keeps the generated notebooks' storage paths: Convert's *Translate the code* then does not route them through OneLake shortcuts, 2026-11-25) |
 | Whether a model proposes other versions of translated code | `compute.options` (recommended **off**: *on* sends the script or package to Claude) |
 | Pipelines that cannot be deployed yet | `pipelines.unsupported` |
-| How far to prove it | `validation.depth` |
+| How far to prove it, and where test runs may write | `validation.depth`, `validation.run_targets` |
 
 On the real sample estate (10 pipelines, 4 linked services) that is 6 questions, all pre-answered, against 27 in the full consultation. Every other question has a
 safe default and is asked only with `ADF2FABRIC_CONSULT=full`. **Nobody has to approve anything**: **Save settings** is the whole step. It makes the
@@ -38,6 +39,13 @@ the converted pipelines hold `<item:lakehouse:NAME>` placeholders and validation
 * `compute.paths` recommends shortcuts only when storage is repointed to a lakehouse; otherwise *direct*, so the recommended answers never conflict.
 * `pipelines.unsupported` asks what to do with pipelines that cannot be deployed yet. The recommendation, *Convert them and report each activity; never deploy them*, keeps them in the conversion (so the report shows every activity) and Deploy refuses each one; *Leave them out of this run* skips converting them. The reason names the pipelines that only wait for a step (`brief.STEP_FIRST`: a Databricks Job, once its notebooks are approved) apart from those that need a redesign.
 * `compute.options` is recommended **off**. Saving the simple consultation records its recommendations, so *on* as the recommendation would have sent client code to the model without anyone choosing it; the option now says what leaves the machine.
+
+**Production and real runs (2026-11-27).**
+
+* `target.production` is asked first and has no recommendation: Fabric does not say reliably whether a workspace is production, so a person answers, and the simple consultation stays a draft until they do. *Yes* makes a pilot of the first wave the recommended scope (when the dependency waves exist) and never allows a real run.
+* `validation.run_targets` is asked when validation would start real runs: a converted pipeline writes to the same tables and files as its ADF original, so a test run while ADF still runs can load data twice or move a watermark twice. The answer (*only non-production data*, or *the same data as ADF, only for pipelines whose ADF trigger is stopped first*) is a statement a person makes: the tool cannot check where a connection points. Without it, `allow_real_runs` stays false and the API refuses a real run (409).
+* `validation.depth` recommends *Static, API and deployment checks* until a pipeline has a recorded Fabric run in the chosen workspace; it shows "N of M pipelines have a recorded Fabric run" (from the run-and-compare record, `verify.current_record`) and offers *compare recorded runs* only when that number is not zero. A deployed pipeline is not a proven one until a run matches ADF.
+* The simple consultation shows each question's explanation on its card, and the settings table says which settings only the CLI carries out (schedules: `deploy --schedules`; Git: `git-commit`); the UI's Deploy creates pipelines only. Not gated yet: the CLI's `verify --apply` does not read the brief.
 
 Not asked, so using their defaults: `target.git` (commit to the workspace's Git: off) and `security.sensitive` (no data-owner approval gate).
 Provisioning approval, the Spark workload approval and the typed confirmation before a real change are separate safeguards and are unchanged.

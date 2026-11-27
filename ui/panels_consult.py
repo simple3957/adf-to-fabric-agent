@@ -103,6 +103,8 @@ def _simple(api: ApiClient, pid: str, brief: dict) -> None:
                 if q["source"] == "config":
                     st.info(f"{_plain(q['label'])} (read from the configuration)")
                     continue
+                if q.get("help"):  # what the choice means and what it changes: shown in simple mode too (it used to be full mode only)
+                    st.caption(q["help"])
                 _recommendation(q)
                 if q.get("problem"):
                     st.error(f"The saved answer is no longer valid and is ignored: {q['problem']}")
@@ -214,15 +216,21 @@ def _settings(brief: dict) -> None:
     title = ("What the run follows" if simple else "What the run follows (approved)") if brief.get("settings") else (
         "What the run would follow once you save" if simple else "What the run would follow once approved")
     with st.expander(title, expanded=bool(brief.get("settings"))):
+        production = s.get("production")
+        targets = {"nonprod": "Only non-production data", "adf_stopped": "The same data as ADF, after its trigger is stopped"}
         rows = [
+            ("Production workspace", "Yes" if production else "No (development / test)" if production is False else "Not answered"),
             ("Pipelines", "All" if s.get("pipelines") is None else f"{len(s['pipelines'])}: " + ", ".join(s["pipelines"][:8]) + (" …" if len(s["pipelines"]) > 8 else "")),
             ("Repoint storage to lakehouse", s.get("lakehouse") or "No (keep connections)"),
             ("Apply reconstruction proposals", "Yes" if s.get("apply_reconstruction") else "No"),
             ("Notebooks to Fabric Spark", "Yes" if s.get("workloads_to_fabric") else "No (keep the source compute)"),
-            ("Schedules", "Created switched off" if s.get("schedules") else "Left out"),
+            # The UI's Deploy creates pipelines only: schedules, Copy jobs, event bridges and Git commits are CLI steps (2026-11-27: this said
+            # "Created switched off" although nothing here created them).
+            ("Schedules", "Switched off, by the CLI: `adf2fabric deploy --schedules` (not created by Deploy here)" if s.get("schedules") else "Left out"),
             ("Validation stages", ", ".join(s.get("validate_stages") or [])),
             ("Real runs in Fabric", "Allowed" if s.get("allow_real_runs") else "Not allowed"),
-            ("Commit to Git", "Yes" if s.get("git_commit") else "No"),
+            ("Test runs may write to", targets.get(s.get("run_targets") or "", "Not answered")),
+            ("Commit to Git", "Yes, by the CLI: `adf2fabric git-commit` (not part of Deploy here)" if s.get("git_commit") else "No"),
         ]
         st.dataframe([{"Setting": k, "Value": v} for k, v in rows], hide_index=True)
         for p in s.get("prerequisites") or []:
