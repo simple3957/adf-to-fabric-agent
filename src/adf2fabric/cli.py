@@ -2318,6 +2318,44 @@ def git_commit_cmd(project_name: str, workspace_id: str, extra_items: tuple[str,
         sys.exit(1)
 
 
+@cli.command(name="tenancy")
+@click.option("--project", "project_name", required=True, help="Project name (semantic discovery must have run).")
+@click.option("--fabric-tenant-id", "fabric_tenant", default=None,
+              help="Fabric's tenant id. Default: the tenant of the Fabric token of the default Azure CLI sign-in.")
+@_audited("tenancy")
+def tenancy_cmd(project_name: str, fabric_tenant: str | None) -> None:
+    """Find which Entra tenant each linked service's data source is in, compared with Fabric's (read-only; Azure CLI sign-in).
+
+    Evidence, strongest first: the tenant the linked service states, the subscription of a resource id it holds, the resource found by
+    name with Azure Resource Graph in a subscription you can read, ADF's managed identity (the factory's tenant). The rest is 'unknown'.
+    The Consult step then asks only about the unknown ones."""
+    from adf2fabric import cloud
+    from adf2fabric.agent.provisioning.transport import token_tenant
+    from adf2fabric.connections import tenancy
+    from adf2fabric.connections.providers.azure_cli import AzureCliProvider
+
+    store = ProjectStore(projects_root(load_config()))
+    pid = slugify(project_name)
+    if not store.has_adf_semantic_discovery(pid):
+        click.secho(f"Tenancy failed: project '{pid}' has no semantic discovery. Run `adf2fabric discovery-adf-semantic` first.", fg="red", err=True)
+        sys.exit(1)
+    provider = AzureCliProvider()
+    if not fabric_tenant:
+        try:
+            fabric_tenant = token_tenant(provider.token(resource=cloud.FABRIC_ENDPOINT))
+        except Exception as exc:  # noqa: BLE001 - the relation to Fabric stays unknown, and is said
+            click.secho(f"  Fabric's tenant could not be read ({type(exc).__name__}); pass --fabric-tenant-id.", fg="yellow")
+    rec = tenancy.read(store, pid, provider, fabric_tenant)
+    click.echo(f"TENANTS (read-only)  Fabric's tenant: {'known' if rec.fabric_tenant else 'unknown'}")
+    colour = {"same": "green", "different": "yellow", "unknown": None}
+    for e in rec.entries:
+        need = "" if e.needed is not False else "  (needs no Fabric connection)"
+        click.secho(f"  - {e.linked_service}: {e.relation} [{e.evidence}] {e.detail}{need}", fg=colour[e.relation])
+    for p in rec.problems:
+        click.secho(f"  ! {p}", fg="yellow")
+    click.echo(f"  record: {tenancy.path(store, pid)}")
+
+
 @cli.command(name="verify")
 @click.option("--project", "project_name", required=True, help="Project name (`convert` and `deploy` must have run).")
 @click.option("--workspace-id", "workspace_id", required=True, help="Fabric workspace id (GUID) that holds the pipelines.")

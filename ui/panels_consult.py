@@ -75,9 +75,42 @@ def consult(api: ApiClient, pid: str, brief: dict | None) -> None:
         label = f"{t['title']} · {len(items)} question(s)" + (f" · {open_required} open" if open_required else "")
         with st.expander(label, expanded=bool(open_required)):
             st.caption(t["summary"])
+            if t["id"] == "connections":
+                _tenants(api, pid, brief)
             _topic_form(api, pid, t["id"], items, editable=can("plans:generate"))
     _settings(brief)
     _exchange(api, pid, brief)
+
+
+RELATION_TEXT = {"same": "Fabric's tenant", "different": "Another tenant", "unknown": "Not found"}
+
+
+def _tenants(api: ApiClient, pid: str, brief: dict) -> None:
+    """Which Entra tenant each linked service's data source is in, compared with Fabric's: looked up (read-only), so only what cannot
+    be found is asked (connections/tenancy.py). Shown when the tenant question applies."""
+    if not any(q["id"] == "connections.tenancy" for q in brief["questions"]):
+        return
+    found = (brief.get("facts") or {}).get("tenancy")
+    with st.container(border=True):
+        st.markdown("**Tenants** · where each linked service's data is, compared with Fabric")
+        if found:
+            st.caption(f"Fabric's tenant: {', '.join(found['same']) or 'none'} · another tenant: {', '.join(found['different']) or 'none'} · "
+                       f"not found: {', '.join(found['unknown']) or 'none'}. Linked services that need no Fabric connection are left out.")
+        else:
+            st.caption("Not looked up yet. The lookup reads the linked services and Azure (Resource Graph, with your sign-in); it changes nothing.")
+        if st.button("Find tenants (read-only)", key="consult-tenants", disabled=not (can("plans:generate") and can("azure:use"))):
+            res = call(api.find_tenants, pid)
+            if res is not None:
+                st.session_state.setdefault("tenancy", {})[pid] = res
+                st.rerun()
+        res = (st.session_state.get("tenancy") or {}).get(pid)
+        if res:
+            if not res.get("fabric_known"):
+                st.warning("Fabric's tenant is not known: choose and test the Fabric workspace on Connections, then look again.")
+            for p in res.get("problems") or []:
+                st.warning(p)
+            st.dataframe([{"Linked service": e["linked_service"], "Data source is in": RELATION_TEXT.get(e["relation"], e["relation"]),
+                           "How it was found": e["evidence"], "Detail": e["detail"]} for e in res.get("entries") or []], hide_index=True)
 
 
 def _simple(api: ApiClient, pid: str, brief: dict) -> None:
@@ -95,13 +128,15 @@ def _simple(api: ApiClient, pid: str, brief: dict) -> None:
                 "workspace, choose it on **Connections** (and Test connection) first, then Save settings here.")
     for x in brief["conflicts"]:
         st.error(x)
+    _tenants(api, pid, brief)
     titles = {t["id"]: t["title"] for t in brief.get("topics") or []}
     with st.form("consult-simple", border=False):
         chosen: dict[str, object] = {}
         for q in brief["questions"]:
             with _card(q, titles.get(q.get("topic"), "")):
                 if q["source"] == "config":
-                    st.info(f"{_plain(q['label'])} (read from the configuration)")
+                    reason = (q.get("recommendation") or {}).get("reason")
+                    st.info(f"{_plain(q['label'])}: {reason}" if reason else f"{_plain(q['label'])} (read from the configuration)")
                     continue
                 if q.get("help"):  # what the choice means and what it changes: shown in simple mode too (it used to be full mode only)
                     st.caption(q["help"])

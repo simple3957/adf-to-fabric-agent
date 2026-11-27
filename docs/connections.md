@@ -71,6 +71,26 @@ Choosing **Skip** for a linked service also removes its earlier bindings (its ow
 `conversion/resolutions.json`, so convert no longer uses a connection the card says is not bound (fixed 2026-11-10; before that the
 binding stayed until it was edited by hand).
 
+## Which tenant each data source is in (2026-11-27)
+
+`connections/tenancy.py` finds, per linked service, the Microsoft Entra tenant of its data source and compares it with Fabric's
+(Consult: **Find tenants**, `POST /projects/{pid}/connections/tenancy`, CLI `adf2fabric tenancy`). Read-only. Evidence, strongest first:
+
+1. **stated**: `typeProperties.tenant` (a service principal's tenant id or domain; a domain counts only when it is the domain of a tenant
+   this sign-in knows; the all-zero GUID is a placeholder and ignored). Discovery now keeps it (`AdfLinkedConnection.tenant`, literal only).
+2. **resource id**: a resource id in the linked service (Databricks `workspaceResourceId`): its subscription's tenant (`az account list`).
+3. **found in Azure**: the storage account, SQL server, Key Vault or Synapse workspace named by the endpoint, found with Azure Resource
+   Graph (api-version 2024-04-01) in the subscriptions each tenant's sign-in can read; the subscription's tenant comes from `az account list`
+   (the docs read do not list a `tenantId` column, so it is not relied on). A tenant whose sign-in expired is named in the problems.
+4. **managed identity**: ADF's managed identity reaches only the factory's own tenant.
+
+Anything else is `unknown`. The record (`projects/<p>/connections/tenancy.json`) holds tenant ids and evidence; the API view and the UI show
+only names, relation and evidence. Linked services that need no Fabric connection (`connections/needs.py`, worked out at lookup time) are
+left out of the Consult question: it is answered from the lookup when nothing needed is unknown, recommended from what was found otherwise
+(naming the unknown ones), and asked with no recommendation before any lookup. The Connect step names the linked services in another tenant.
+Checked live on the sample, 27 Nov: Fabric in one tenant; the factory, its Databricks workspace and its SQL server in another; the storage
+account unknown until the expired sign-in to the factory's tenant is renewed.
+
 ## Not implemented / cannot be (and why)
 
 * Interactive OAuth and gateway-backed connections cannot be created through Fabric's API: create them in Fabric, then choose

@@ -1220,6 +1220,28 @@ def create_app(settings: Optional[Settings] = None, live: Optional[Container] = 
                                       auto_match=body.auto_match, dry_run=body.dry_run)
         return S.dump(res)
 
+    @app.post("/projects/{pid}/connections/tenancy")
+    def tenancy_read(pid: str, ctx: Ctx = Depends(), _: Principal = need(P.plans_generate, P.azure_use)):
+        """Read-only: which Entra tenant each linked service's data source is in, compared with Fabric's (connections/tenancy.py).
+        The view names linked services and how each tenant was found; tenant ids stay in the project's record."""
+        slug = ctx.project(pid)
+        if not ctx.c.store.has_adf_semantic_discovery(slug):
+            raise HTTPException(409, "Discovery has not run.")
+        from adf2fabric.agent.provisioning.transport import token_tenant
+        from adf2fabric.connections import tenancy
+
+        fabric_tenant = ctx.session.destination.get("tenant_id")
+        if not fabric_tenant:  # the tenant Fabric is signed in to, from the Fabric token itself
+            try:
+                fabric_tenant = token_tenant(ctx.c.fabric_token(ctx.session))
+            except Exception:  # noqa: BLE001 - no Fabric sign-in: every relation stays unknown, and the view says so
+                fabric_tenant = None
+        rec = tenancy.read(ctx.c.store, slug, ctx.c.azure, fabric_tenant)
+        ctx.audit("connections.tenancy", "ok", resource="project", resource_id=slug)
+        return {"fabric_known": bool(rec.fabric_tenant), **rec.summary(), "problems": rec.problems,
+                "entries": [{"linked_service": e.linked_service, "relation": e.relation, "evidence": e.evidence, "detail": e.detail}
+                            for e in rec.entries]}
+
     @app.post("/projects/{pid}/connections/workspace-identity")
     def identity(pid: str, body: S.IdentityBody, ctx: Ctx = Depends(), _: Principal = need(P.provision_approve, P.migration_execute)):
         slug = ctx.project(pid)

@@ -289,6 +289,10 @@ class ApiClient:
         return self._post(f"/projects/{pid}/connections/apply",
                           {"names": list(names), "dry_run": dry_run, "auto_match": auto_match, "workspace_id": workspace_id, "confirm": confirm})
 
+    def find_tenants(self, pid: str) -> dict:
+        """Read-only: which tenant each linked service's data source is in, compared with Fabric's."""
+        return self._post(f"/projects/{pid}/connections/tenancy")
+
     def provision_workspace_identity(self, pid: str, workspace_id: Optional[str] = None, confirm: bool = False) -> dict:
         return self._post(f"/projects/{pid}/connections/workspace-identity", {"workspace_id": workspace_id, "confirm": confirm})
 

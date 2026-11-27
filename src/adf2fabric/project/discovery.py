@@ -834,6 +834,9 @@ class AdfLinkedConnection(_Strict):
     server: Optional[str] = None
     database: Optional[str] = None
     user_name: Optional[str] = None  # a login NAME, never a password
+    # typeProperties.tenant as authored, a literal only: the tenant (id or domain) a service principal signs in to, so the tenant
+    # of the data source (Microsoft: "the tenant information, like the domain name or tenant ID, under which your application resides")
+    tenant: Optional[str] = None
     parameterized_fields: list[str] = Field(default_factory=list)  # fields that use linkedService().X
 
 

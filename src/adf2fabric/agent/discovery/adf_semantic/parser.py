@@ -381,7 +381,13 @@ def _connection_parts(tp: dict) -> AdfLinkedConnection:
         server=_text_of(tp.get("server")) or _text_of(tp.get("serverName")) or _text_of(tp.get("host")),
         database=_text_of(tp.get("database")) or _text_of(tp.get("databaseName")),
         user_name=_text_of(tp.get("userName")) or _text_of(tp.get("username")),
+        tenant=_literal(tp.get("tenant")),
         parameterized_fields=dynamic)
+
+
+def _literal(v: Any) -> Optional[str]:
+    """A plain authored string, never an expression or a parameter (those are worked out at run time, not read here)."""
+    return v.strip() if isinstance(v, str) and v.strip() and not v.strip().startswith("@") else None
 
 
 # Spark setting names are dotted paths (spark.hadoop.fs.azure.account.key.<acct>), so the exact-name hint set above

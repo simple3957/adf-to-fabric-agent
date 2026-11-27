@@ -47,6 +47,12 @@ the converted pipelines hold `<item:lakehouse:NAME>` placeholders and validation
 * `validation.depth` recommends *Static, API and deployment checks* until a pipeline has a recorded Fabric run in the chosen workspace; it shows "N of M pipelines have a recorded Fabric run" (from the run-and-compare record, `verify.current_record`) and offers *compare recorded runs* only when that number is not zero. A deployed pipeline is not a proven one until a run matches ADF.
 * The simple consultation shows each question's explanation on its card, and the settings table says which settings only the CLI carries out (schedules: `deploy --schedules`; Git: `git-commit`); the UI's Deploy creates pipelines only. The CLI's `verify --apply` follows the same rule as the API's verify stage (`brief_record.real_runs_refused`, since 2026-11-27): an approved brief that does not allow real runs, or one agreed for another workspace, refuses it before anything is signed in or started. Without an approved brief neither refuses on the brief's account.
 
+**Tenants (2026-11-27, P3).** `connections.tenancy` is no longer assumed: **Find tenants** (read-only) looks each linked service up
+(see [connections.md](connections.md#which-tenant-each-data-source-is-in-2026-11-27)). When every linked service that needs a connection is
+found, the answer comes from the lookup and is not asked; otherwise the recommendation follows what was found and names the unknown ones.
+Before any lookup there is no recommendation, so a simple brief stays a draft until a person answers or looks them up. `Settings` adds
+`cross_tenant_services` and `tenant_unknown_services`; the Connect step names the linked services in another tenant.
+
 **Same-name pipelines (2026-11-27, P3).** `target.existing` is now read: deploy refuses and names a same-name pipeline this project did not deploy until a person confirms overwriting it, unless the approved brief says *Update it from ADF* for a workspace it does not call production (see [deploy.md](deploy.md)). The question stays in the full consultation; simple mode uses the safe default (check). It is not asked on the Consult step only when such pipelines exist, because the Consult step comes before the workspace is read: the dry run is where they are found and named.
 
 **Scope and connections (2026-11-27, P2).**

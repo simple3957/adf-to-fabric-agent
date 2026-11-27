@@ -310,7 +310,11 @@ def connect(api: ApiClient, pid: str, cards: list[dict] | None, workspace_id: st
         return
     fabric_read_notice((getattr(api, "fabric_read", None) or {}).get(pid))
     settings = options.agreed(api, pid)  # the saved consultation answers: where secrets come from, which vault, one tenant or two
-    if (settings or {}).get("cross_tenant"):
+    other = (settings or {}).get("cross_tenant_services") or []
+    if other:  # found per linked service (Consult: Find tenants): said where it is true, not for every connection
+        st.info(f"In another tenant than Fabric: {', '.join(other)}. A workspace identity or Entra sign-in cannot reach them; use a service "
+                "principal or a key (or Key Vault) for those.")
+    elif (settings or {}).get("cross_tenant"):
         st.info("Source data and Fabric are in different tenants, so a workspace identity or Entra sign-in cannot reach the other side. "
                 "Use a service principal or a key (or Key Vault) below.")
     ready = sum(1 for c in cards if c["state"] in READY)

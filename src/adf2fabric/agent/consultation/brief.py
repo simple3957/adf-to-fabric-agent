@@ -75,6 +75,9 @@ class Facts:
     reconstruction_proposals: Optional[int] = None  # safe proposals; None before reconstruction
     notebooks_with_storage_paths: Optional[int] = None  # from the workload manifest; None before assessment
     notebooks_with_secrets: Optional[int] = None
+    # linked services that need a Fabric connection, by where their data source's tenant is compared with Fabric's
+    # (connections/tenancy.py): {"same": [...], "different": [...], "unknown": [...]}; None = never looked up
+    tenancy: Optional[dict[str, list[str]]] = None
     fabric_runs: Optional[int] = None  # pipelines with a recorded Fabric run that vouches for what is deployed in the chosen workspace; None = not known
     fabric_workspace: Optional[str] = None  # the destination chosen on the Connections step
     lakehouse_bound: Optional[str] = None  # a lakehouse bound in the resolutions
@@ -178,6 +181,15 @@ def read_facts(store: Any, pid: str, destination: Optional[dict] = None) -> Fact
             f.notebooks_with_secrets = sum(1 for w in ws if any("secret" in x.code for x in w.findings))
     except Exception as exc:  # noqa: BLE001 - one unreadable record hides nothing else; it is named, not dropped
         f.unreadable.append(f"the workload manifest ({type(exc).__name__})")
+    try:  # the tenant lookup (Consult: 'Find tenants'), for the linked services that still need a Fabric connection
+        from adf2fabric.connections import tenancy as tenancy_mod
+
+        rec = tenancy_mod.load(store, pid)
+        if rec is not None:
+            keep = [e for e in rec.entries if e.needed is not False]  # one that needs no Fabric connection has no tenant question
+            f.tenancy = {k: sorted(e.linked_service for e in keep if e.relation == k) for k in ("same", "different", "unknown")}
+    except Exception as exc:  # noqa: BLE001 - one unreadable record hides nothing else; it is named, not dropped
+        f.unreadable.append(f"the tenant lookup ({type(exc).__name__})")
     try:  # read-only: the run-and-compare record, as evidence about what is deployed now in the chosen workspace
         from adf2fabric.agent.deployment import verify as verify_mod
 
@@ -290,6 +302,35 @@ def _depth_options(f: Facts) -> list[Option]:
         out.append(O("evidence", "Also compare recorded runs with ADF", runs))
     out.append(O("run", "Also run chosen pipelines in Fabric and compare", "Real runs: they read and write data. Never in a production workspace."))
     return out
+
+
+def _names(xs: list[str]) -> str:
+    return ", ".join(xs[:5]) + (" ..." if len(xs) > 5 else "")
+
+
+def _tenancy_found(f: Facts) -> Optional[Recommendation]:
+    """The answer, when the tenant lookup found every linked service that needs a connection: not a question any more."""
+    t = f.tenancy
+    if not t or t["unknown"] or not (t["same"] or t["different"]):
+        return None
+    if t["different"]:
+        return R("different", f"Found: {_names(t['different'])} {'is' if len(t['different']) == 1 else 'are'} in another tenant than Fabric"
+                              + (f"; {_names(t['same'])} in Fabric's." if t["same"] else "."))
+    return R("same", f"Found: every linked service that needs a connection ({_names(t['same'])}) is in Fabric's tenant.")
+
+
+def _tenancy_guess(f: Facts) -> Optional[Recommendation]:
+    """With some linked services not found: what was found decides the recommendation and the unknown ones are named. Before any
+    lookup: no recommendation (a person answers, or looks them up)."""
+    t = f.tenancy
+    if not t:
+        return None
+    unknown = f"; not found: {_names(t['unknown'])} (look again after signing in to their tenant, or answer for them)" if t["unknown"] else ""
+    if t["different"]:
+        return R("different", f"{_names(t['different'])} {'is' if len(t['different']) == 1 else 'are'} in another tenant than Fabric{unknown}.")
+    if t["same"]:
+        return R("same", f"{_names(t['same'])} {'is' if len(t['same']) == 1 else 'are'} in Fabric's tenant{unknown}.")
+    return None
 
 
 def _blocked_reason(f: Facts) -> str:
@@ -537,12 +578,15 @@ QUESTIONS: list[Question] = [
 
     # ---- connections -------------------------------------------------------------------------------------------------
     Question("connections.tenancy", "connections", "Are the source data and Fabric in the same Microsoft Entra tenant?",
-             "In different tenants a workspace identity, or a signed-in person, cannot reach the other side's resources: a service principal or a key is needed.",
+             "In different tenants a workspace identity, or a signed-in person, cannot reach the other side's resources: a service principal or a key is needed. "
+             "'Find tenants' (read-only) looks each linked service up; only what it cannot find is asked.",
              "single", True, "run", "Which sign-in methods the Connect step recommends, and the approvals the other tenant needs.",
              options=lambda f: [O("same", "Same tenant", "Workspace identity and Microsoft Entra sign-in connections can be used."),
                                 O("different", "Different tenants", "A service principal or a key is used; the other tenant's administrator must allow it.")],
              when=lambda f, a: f.linked_services > 0,
-             recommend=lambda f, a: R("same", "Most migrations stay in one tenant; choose Different if the factory or its data sits in another.")),
+             # Found per linked service, not assumed (2026-11-27: "same" was recommended by default, which was wrong in our own lab).
+             resolve=lambda f: _tenancy_found(f),
+             recommend=lambda f, a: _tenancy_guess(f)),
     Question("connections.credentials", "connections", "Where do the connection secrets (passwords and keys) come from?",
              "ADF never gives up stored secrets, so each connection needs its secret supplied again. A secret is never stored in a project file. "
              "Where exactly one Fabric connection with the same type and address already exists, the Connect step reuses it by itself, "
@@ -765,6 +809,8 @@ class Settings:
     production: Optional[bool] = None  # target.production: True = production, False = development / test, None = not answered
     run_targets: Optional[str] = None  # validation.run_targets: where test runs may write ("nonprod" | "adf_stopped"); None = not answered
     added_for_calls: list[str] = field(default_factory=list)  # pipelines added to a selected scope because a chosen one calls them
+    cross_tenant_services: list[str] = field(default_factory=list)  # linked services found in another tenant than Fabric (tenant lookup)
+    tenant_unknown_services: list[str] = field(default_factory=list)  # linked services whose tenant the lookup could not find
 
     def to_dict(self) -> dict[str, Any]:
         return dict(self.__dict__)
@@ -829,7 +875,7 @@ def settings_from(facts: Facts, rs: list[Resolved]) -> Settings:
     prereq: list[str] = []
     secrets_from = _pick(a, "connections.credentials", "person")
     vault_url = (str(a.get("connections.vault_url") or "").strip() or None) if secrets_from == "keyvault" else None
-    cross_tenant = _pick(a, "connections.tenancy", "same") == "different"
+    cross_tenant = _pick(a, "connections.tenancy", "same") == "different" or bool((facts.tenancy or {}).get("different"))
     if secrets_from == "keyvault":
         prereq.append("The signed-in Azure account can read secrets (Get and List) in the Key Vault" + (f" {vault_url}." if vault_url else "."))
     if cross_tenant:
@@ -855,7 +901,9 @@ def settings_from(facts: Facts, rs: list[Resolved]) -> Settings:
                     secrets_from=secrets_from, key_vault_url=vault_url, cross_tenant=cross_tenant, prerequisites=prereq, gates=gates,
                     model_options=_pick(a, "compute.options", "off") == "on",
                     notebook_paths=a.get("compute.paths") if a.get("compute.paths") in ("shortcuts", "direct") else None,
-                    production=production, run_targets=run_targets, added_for_calls=[p for p in added if p not in hold])
+                    production=production, run_targets=run_targets, added_for_calls=[p for p in added if p not in hold],
+                    cross_tenant_services=list((facts.tenancy or {}).get("different") or []),
+                    tenant_unknown_services=list((facts.tenancy or {}).get("unknown") or []))
 
 
 def _called_by(facts: Facts, chosen: list[str]) -> list[str]:

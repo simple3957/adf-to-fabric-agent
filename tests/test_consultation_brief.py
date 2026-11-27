@@ -207,10 +207,11 @@ def test_the_default_consultation_asks_the_main_points_only():
     assert not B.ESSENTIAL & {"pipelines.reconstruct", "pipelines.triggers", "scope.approach", "context.owner", "target.git"}
 
 
-def test_tenancy_is_asked_when_there_are_connections_and_defaults_to_one_tenant():
+def test_tenancy_is_asked_when_there_are_connections_and_is_not_assumed_before_a_lookup():
+    # 2026-11-27: "same" used to be recommended by default, which was wrong in our own lab; before a lookup a person answers
     assert "connections.tenancy" not in ids(facts(linked_services=0))
     r = get(B.resolve(facts(), {}), "connections.tenancy")
-    assert r.applies and r.value == "same" and {o.value for o in r.q.options(facts())} == {"same", "different"}
+    assert r.applies and r.value is None and r.source == "open" and {o.value for o in r.q.options(facts())} == {"same", "different"}
 
 
 def test_secrets_can_come_from_key_vault_and_the_vault_is_named_once():
