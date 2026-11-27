@@ -77,6 +77,23 @@ def workspace_mismatch(store: Any, pid: str, target_workspace: Optional[str]) ->
             "workspace and approve it again (Consult step: 'Use the workspace chosen now'), or choose the workspace it was agreed for.")
 
 
+RUNS_NOT_ALLOWED = ("The approved consultation brief does not allow real runs: the validation depth does not include them, the workspace is "
+                    "production, nobody has said where test runs may write, or data restrictions apply. Change it on the Consult step.")
+
+
+def real_runs_refused(store: Any, pid: str, workspace_id: Optional[str]) -> Optional[str]:
+    """Why real runs must not be started in ``workspace_id`` for this project, or None. One rule for the API's verify stage and the
+    CLI's ``verify --apply`` (2026-11-27: the CLI did not read the brief, so it could start runs a production brief refuses).
+    No approved brief, or answers changed since approval: not refused here (the brief does not decide then)."""
+    drift = workspace_mismatch(store, pid, workspace_id)
+    if drift:
+        return drift
+    agreed = approved_settings(store, pid)
+    if agreed is not None and not agreed.get("allow_real_runs"):
+        return RUNS_NOT_ALLOWED
+    return None
+
+
 def save(store: Any, pid: str, data: dict[str, Any]) -> None:
     write_atomic(path(store, pid), json.dumps(data, indent=2, ensure_ascii=False))
 

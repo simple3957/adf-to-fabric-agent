@@ -2340,6 +2340,14 @@ def verify_cmd(project_name: str, workspace_id: str, pipelines: tuple[str, ...],
     if not store.has_conversion(pid):
         click.secho(f"Verify failed: project '{pid}' has no conversion. Run `adf2fabric convert` first.", fg="red", err=True)
         sys.exit(1)
+    if apply_:  # a real run writes data: the approved brief decides, exactly as for the API's verify stage
+        from adf2fabric.agent.consultation import brief_record as BR
+
+        refused = BR.real_runs_refused(store, pid, workspace_id)
+        if refused:
+            click.secho(f"Verify --apply refused: {refused} Without --apply, verify compares the latest finished runs (read-only).",
+                        fg="red", err=True)
+            sys.exit(1)
     conv = store.load_conversion(pid)
     names = list(pipelines) or [p.source_pipeline for p in conv.pipelines]
     called = verify_callers(store.conversion_dir(pid), conv.pipelines)
