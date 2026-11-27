@@ -116,7 +116,8 @@ def test_the_connect_form_starts_where_the_person_said_secrets_come_from():
 
     usable = [{"id": "sql_login", "key_vault": False}, {"id": "sql_login_kv", "key_vault": True}, {"id": "existing_connection", "key_vault": False}]
     assert panels.preferred_method(usable, "keyvault") == "sql_login_kv"
-    assert panels.preferred_method(usable, "existing") == "existing_connection"
+    assert panels.preferred_method(usable, "existing", matches=1) == "existing_connection"
+    assert panels.preferred_method(usable, "existing") is None  # nothing in Fabric fits: the form does not start on an empty list
     assert panels.preferred_method(usable, "person") is None and panels.preferred_method([usable[0]], "keyvault") is None
     card = {"key_vault_hint": {"vault_url": "https://kv-prod.vault.azure.net", "secret_name": "sql-password"}}
     assert panels.vault_default("vault_url", card, {"key_vault_url": "https://other.vault.azure.net"}) == "https://kv-prod.vault.azure.net"  # ADF's own vault first

@@ -111,9 +111,28 @@ def test_conflicting_answers_are_named():
     f = facts()
     assert B.conflicts(f, B.resolve(f, {"validation.depth": "run", "security.sensitive": "blocked"}))
     assert B.conflicts(f, B.resolve(f, {"scope.mode": "selected", "scope.pipelines": []}))
-    nowaves = facts(pipeline_waves=[])
-    assert any("dependency waves" in c for c in B.conflicts(nowaves, B.resolve(nowaves, {"scope.mode": "pilot"})))
     assert not B.conflicts(f, B.resolve(f, {}))
+
+
+def test_a_pilot_is_offered_only_when_the_dependency_waves_exist():
+    nowaves = facts(pipeline_waves=[])
+    assert "pilot" not in {o.value for o in B.QUESTION_BY_ID["scope.mode"].options(nowaves)}
+    r = get(B.resolve(nowaves, {"scope.mode": "pilot"}), "scope.mode")  # a pilot stored before the waves went away is not followed
+    assert r.value == "all" and r.source == "recommendation" and r.problem
+    assert B.settings_from(nowaves, B.resolve(nowaves, {"scope.mode": "pilot"})).pipelines is None
+
+
+def test_selected_pipelines_bring_the_pipelines_they_call():
+    f = facts(pipelines=["PL_A", "PL_B", "PL_C", "PL_D"], calls={"PL_C": ["PL_B"], "PL_B": ["PL_A", "PL_Gone"]})
+    s = B.settings_from(f, B.resolve(f, {"scope.mode": "selected", "scope.pipelines": ["PL_C"]}))
+    assert s.pipelines == ["PL_C", "PL_A", "PL_B"] and s.added_for_calls == ["PL_A", "PL_B"]  # through PL_B to PL_A too
+    left = B.conflicts(f, B.resolve(f, {"scope.mode": "selected", "scope.pipelines": ["PL_C"]}))
+    assert len(left) == 1 and "PL_Gone" in left[0]  # a child discovery did not find is named, never added
+    held = facts(pipelines=["PL_A", "PL_B"], calls={"PL_B": ["PL_A"]}, blocked_activities=1, blocked_pipelines=["PL_A"])
+    s2 = B.settings_from(held, B.resolve(held, {"scope.mode": "selected", "scope.pipelines": ["PL_B"], "pipelines.unsupported": "hold"}))
+    assert s2.pipelines == ["PL_B"] and s2.added_for_calls == []  # a held-back child is not added, and the conflict says so
+    assert any("PL_A" in c for c in B.conflicts(held, B.resolve(held, {"scope.mode": "selected", "scope.pipelines": ["PL_B"],
+                                                                        "pipelines.unsupported": "hold"})))
 
 
 def test_the_fingerprint_follows_the_answers():
@@ -168,11 +187,11 @@ def test_holding_back_every_pipeline_is_a_conflict_not_an_empty_list_that_means_
 
 
 def test_a_scope_that_leaves_out_a_pipeline_the_chosen_one_calls_is_a_conflict():
-    f = facts(calls={"PL_C": ["PL_A"]})
-    rs = B.resolve(f, {"scope.mode": "selected", "scope.pipelines": ["PL_C"]})
-    msgs = B.conflicts(f, rs)
-    assert any("PL_C invokes PL_A" in m for m in msgs)
-    assert not B.conflicts(f, B.resolve(f, {"scope.mode": "selected", "scope.pipelines": ["PL_C", "PL_A"]}))
+    # selecting the caller adds the child by itself (2026-11-27); holding the child back still leaves it out, and that is named
+    f = facts(calls={"PL_C": ["PL_A"]}, blocked_activities=1, blocked_pipelines=["PL_A"])
+    rs = B.resolve(f, {"scope.mode": "selected", "scope.pipelines": ["PL_C"], "pipelines.unsupported": "hold"})
+    assert any("PL_C invokes PL_A" in m for m in B.conflicts(f, rs))
+    assert not B.conflicts(f, B.resolve(f, {"scope.mode": "selected", "scope.pipelines": ["PL_C"]}))
     assert not B.conflicts(f, B.resolve(f, {"scope.mode": "pilot"}))  # the first wave holds the children first
 
 
@@ -222,6 +241,13 @@ def test_the_settings_carry_where_secrets_come_from_and_the_tenancy():
     assert any("Key Vault" in p and "kv1.vault.azure.net" in p for p in s.prerequisites) and any("other tenant" in p for p in s.prerequisites)
     plain = B.settings_from(f, B.resolve(f, {}))
     assert (plain.secrets_from, plain.key_vault_url, plain.cross_tenant) == ("person", None, False)
+
+
+def test_the_secret_options_say_where_fabric_keeps_the_secret():
+    """Fabric connections have no Key Vault credential: the tool copies the secret into the connection once (connections/keyvault.py)."""
+    opts = {o.value: o.description for o in B.QUESTION_BY_ID["connections.credentials"].options(facts())}
+    assert "once" in opts["keyvault"] and "update the connection in Fabric" in opts["keyvault"]
+    assert "Fabric stores it" in opts["person"] and "nothing is typed" not in opts["keyvault"]
 
 
 

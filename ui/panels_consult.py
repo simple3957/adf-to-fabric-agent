@@ -221,6 +221,8 @@ def _settings(brief: dict) -> None:
         rows = [
             ("Production workspace", "Yes" if production else "No (development / test)" if production is False else "Not answered"),
             ("Pipelines", "All" if s.get("pipelines") is None else f"{len(s['pipelines'])}: " + ", ".join(s["pipelines"][:8]) + (" …" if len(s["pipelines"]) > 8 else "")),
+            *([("Added because a chosen pipeline calls them", ", ".join(s["added_for_calls"][:8]) + (" …" if len(s["added_for_calls"]) > 8 else ""))]
+              if s.get("added_for_calls") else []),
             ("Repoint storage to lakehouse", s.get("lakehouse") or "No (keep connections)"),
             ("Apply reconstruction proposals", "Yes" if s.get("apply_reconstruction") else "No"),
             ("Notebooks to Fabric Spark", "Yes" if s.get("workloads_to_fabric") else "No (keep the source compute)"),

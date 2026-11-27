@@ -316,13 +316,14 @@ QUESTIONS: list[Question] = [
              when=lambda f, a: len(f.pipelines) > 0),
     # ---- scope -------------------------------------------------------------------------------------------------------
     Question("scope.mode", "scope", "What is the migration scope?",
-             "A pilot moves the first wave of pipelines (those no other pipeline calls first), so the approach is proven before the rest.",
+             "A pilot moves the first wave of pipelines (those that call no other pipeline), so the approach is proven before the rest. "
+             "It is offered once the dependency waves exist (Review step: Resolve dependencies).",
              "single", True, "run", "Which pipelines conversion and deployment take.",
+             # a pilot needs the waves: without them it is not offered, rather than offered and then refused as a conflict (2026-11-27)
              options=lambda f: [O("all", "Migrate every discovered pipeline", plural(len(f.pipelines), "pipeline") + "."),
-                                O("selected", "Only selected pipelines", "Choose them on the next question."),
-                                O("pilot", "Pilot: the first wave of pipelines only",
-                                  f"{plural(len(f.pipeline_waves[0]), 'pipeline')} in wave 1 of {len(f.pipeline_waves)}." if f.pipeline_waves
-                                  else "Needs the dependency inventory (Review step).")],
+                                O("selected", "Only selected pipelines", "Choose them on the next question; the pipelines they call are added."),
+                                *([O("pilot", "Pilot: the first wave of pipelines only",
+                                     f"{plural(len(f.pipeline_waves[0]), 'pipeline')} in wave 1 of {len(f.pipeline_waves)}.")] if f.pipeline_waves else [])],
              when=lambda f, a: len(f.pipelines) > 0,
              recommend=lambda f, a: R("pilot", f"A production workspace: prove the approach on the first wave ({plural(len(f.pipeline_waves[0]), 'pipeline')}) "
                                                "before the rest.")
@@ -331,7 +332,8 @@ QUESTIONS: list[Question] = [
              if (len(f.pipelines) > 50 or _waves(f) > 4) and f.pipeline_waves
              else R("all", f"{plural(len(f.pipelines), 'pipeline')} is a size one migration handles, children before callers.")),
     Question("scope.pipelines", "scope", "Which pipelines should this migration move?",
-             "Only discovered pipelines are offered. A pipeline that calls another needs that one too.",
+             "Only discovered pipelines are offered. The pipelines a chosen one calls (and the ones they call) are added by themselves, "
+             "because Fabric needs a child pipeline deployed before its caller.",
              "multi", True, "run", "The pipelines conversion and deployment take.",
              options=lambda f: [O(p, p) for p in f.pipelines],
              when=lambda f, a: a.get("scope.mode") == "selected",
@@ -539,11 +541,19 @@ QUESTIONS: list[Question] = [
              when=lambda f, a: f.linked_services > 0,
              recommend=lambda f, a: R("same", "Most migrations stay in one tenant; choose Different if the factory or its data sits in another.")),
     Question("connections.credentials", "connections", "Where do the connection secrets (passwords and keys) come from?",
-             "ADF never gives up stored secrets, so each connection needs its secret supplied again. A secret is never stored in a project file.",
+             "ADF never gives up stored secrets, so each connection needs its secret supplied again. A secret is never stored in a project file. "
+             "Where exactly one Fabric connection with the same type and address already exists, the Connect step reuses it by itself, "
+             "whatever is answered here.",
              "single", True, "run", "Which sign-in method the Connect step starts with, and whether it asks for a Key Vault.",
-             options=lambda f: [O("keyvault", "Azure Key Vault", "Name one vault; each connection reads its secret from it, so nothing is typed."),
-                                O("person", "I type each secret once", "Kept in memory for 30 minutes, never saved."),
-                                O("existing", "Reuse connections that already exist in Fabric", "Bind their ids on the Connect step."),
+             # what really happens (2026-11-27): Fabric connections have no Key Vault credential, so the tool reads the secret once and
+             # Fabric keeps its own copy (connections/keyvault.py); a typed secret is likewise stored by Fabric in the connection
+             options=lambda f: [O("keyvault", "Azure Key Vault",
+                                  "Name one vault. The tool reads each secret from it with your Azure sign-in and copies it into the Fabric "
+                                  "connection once: when the secret changes in the vault, update the connection in Fabric too."),
+                                O("person", "I type each secret once",
+                                  "Held by this tool for 30 minutes and never saved here; Fabric stores it, encrypted, in the connection."),
+                                O("existing", "Reuse connections that already exist in Fabric",
+                                  "The Connect step offers the Fabric connections that fit each linked service; one with none to fit needs a secret."),
                                 O("skip", "Leave connections out", "Pipelines that need them are refused at deploy.")],
              when=lambda f, a: f.linked_services > 0,
              recommend=lambda f, a: R("keyvault", f"{plural(f.key_vault, 'linked service')} already read their secret from Key Vault in ADF: keeping the vault means nothing is typed.")
@@ -751,6 +761,7 @@ class Settings:
     notebook_paths: Optional[str] = None  # compute.paths as answered: "shortcuts" | "direct"; None when the question was not asked
     production: Optional[bool] = None  # target.production: True = production, False = development / test, None = not answered
     run_targets: Optional[str] = None  # validation.run_targets: where test runs may write ("nonprod" | "adf_stopped"); None = not answered
+    added_for_calls: list[str] = field(default_factory=list)  # pipelines added to a selected scope because a chosen one calls them
 
     def to_dict(self) -> dict[str, Any]:
         return dict(self.__dict__)
@@ -795,8 +806,11 @@ def settings_from(facts: Facts, rs: list[Resolved]) -> Settings:
     a = effective_answers(rs)
     mode = _pick(a, "scope.mode", "all")
     pipelines: Optional[list[str]] = None
+    added: list[str] = []
     if mode == "selected" and isinstance(a.get("scope.pipelines"), list):
         pipelines = list(a["scope.pipelines"])  # type: ignore[arg-type]
+        added = _called_by(facts, pipelines)
+        pipelines += added
     elif mode == "pilot" and facts.pipeline_waves:
         pipelines = list(facts.pipeline_waves[0])
     hold = list(facts.blocked_pipelines) if _pick(a, "pipelines.unsupported", "flag") == "hold" and facts.blocked_activities else []
@@ -838,7 +852,21 @@ def settings_from(facts: Facts, rs: list[Resolved]) -> Settings:
                     secrets_from=secrets_from, key_vault_url=vault_url, cross_tenant=cross_tenant, prerequisites=prereq, gates=gates,
                     model_options=_pick(a, "compute.options", "off") == "on",
                     notebook_paths=a.get("compute.paths") if a.get("compute.paths") in ("shortcuts", "direct") else None,
-                    production=production, run_targets=run_targets)
+                    production=production, run_targets=run_targets, added_for_calls=[p for p in added if p not in hold])
+
+
+def _called_by(facts: Facts, chosen: list[str]) -> list[str]:
+    """The discovered pipelines the chosen ones call, directly or through others, that were not chosen themselves (in name order).
+    A called pipeline discovery did not find is not added: the conflicts name it."""
+    known, have, out = set(facts.pipelines), set(chosen), []
+    todo = list(chosen)
+    while todo:
+        for child in facts.calls.get(todo.pop(), []):
+            if child in known and child not in have:
+                have.add(child)
+                out.append(child)
+                todo.append(child)
+    return sorted(out)
 
 
 def conflicts(facts: Facts, rs: list[Resolved]) -> list[str]:
@@ -862,8 +890,6 @@ def conflicts(facts: Facts, rs: list[Resolved]) -> list[str]:
         if missing:
             out.append(f"{caller} invokes {', '.join(missing[:3])}, which the scope leaves out: deployment refuses a pipeline whose child "
                        "is neither selected nor already in the workspace.")
-    if a.get("scope.mode") == "pilot" and not facts.pipeline_waves:
-        out.append("A pilot needs the dependency waves: run 'Resolve dependencies' on the Review step first.")
     if a.get("storage.route") == "lakehouse" and not facts.shortcuts_planned:
         out.append("Repointing to a lakehouse needs at least one planned shortcut, and the storage map plans none.")
     if a.get("compute.engine") == "fabric" and a.get("compute.paths") == "shortcuts" and a.get("storage.route") != "lakehouse":

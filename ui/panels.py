@@ -81,11 +81,13 @@ def state_text(card: dict) -> str:
     return STATE_LABELS.get(card["state"], (card["state"],))[0]
 
 
-def preferred_method(usable: list[dict], secrets_from: str | None) -> str | None:
-    """The sign-in method the form starts on, from where the person said the secrets come from. A saved choice always wins over this."""
+def preferred_method(usable: list[dict], secrets_from: str | None, matches: int = 0) -> str | None:
+    """The sign-in method the form starts on, from where the person said the secrets come from. A saved choice always wins over this.
+    'Reuse existing connections' starts on the existing connection only when Fabric has one that fits (``matches``): with none, the
+    person would be sent to a list with nothing to choose (2026-11-27)."""
     if secrets_from == "keyvault":
         return next((o["id"] for o in usable if o.get("key_vault")), None)
-    if secrets_from == "existing":
+    if secrets_from == "existing" and matches:
         return next((o["id"] for o in usable if o["id"] == "existing_connection"), None)
     return None
 
@@ -154,7 +156,7 @@ def _editor(api: ApiClient, pid: str, card: dict, known: dict[str, str], sibling
     ids = [o["id"] for o in usable]
     method_id = st.selectbox("How should Fabric sign in?", ids, key=f"m-{name}",
                              index=ids.index(chosen["method"]) if chosen.get("method") in ids else
-                             ids.index(preferred_method(usable, (settings or {}).get("secrets_from")) or ids[0]),
+                             ids.index(preferred_method(usable, (settings or {}).get("secrets_from"), len(card.get("existing_matches") or [])) or ids[0]),
                              format_func=lambda i: next(o["label"] for o in usable if o["id"] == i))
     method = next(o for o in usable if o["id"] == method_id)
     if method.get("notes"):

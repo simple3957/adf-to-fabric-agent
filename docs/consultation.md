@@ -47,6 +47,12 @@ the converted pipelines hold `<item:lakehouse:NAME>` placeholders and validation
 * `validation.depth` recommends *Static, API and deployment checks* until a pipeline has a recorded Fabric run in the chosen workspace; it shows "N of M pipelines have a recorded Fabric run" (from the run-and-compare record, `verify.current_record`) and offers *compare recorded runs* only when that number is not zero. A deployed pipeline is not a proven one until a run matches ADF.
 * The simple consultation shows each question's explanation on its card, and the settings table says which settings only the CLI carries out (schedules: `deploy --schedules`; Git: `git-commit`); the UI's Deploy creates pipelines only. Not gated yet: the CLI's `verify --apply` does not read the brief.
 
+**Scope and connections (2026-11-27, P2).**
+
+* *Only selected pipelines* adds the pipelines a chosen one calls, directly or through others (`brief._called_by`), because Fabric needs a child deployed before its caller. The settings list them (`added_for_calls`, shown as *Added because a chosen pipeline calls them*). A child that is held back, or that discovery did not find, is not added, and the conflict still names it.
+* *Pilot* is offered only when the dependency waves exist (Review step: Resolve dependencies). A pilot answer saved before the waves went away is ignored with its reason, and the scope goes back to the recommendation.
+* `connections.credentials` says what really happens to a secret. *Azure Key Vault*: Fabric connections have no Key Vault credential, so the tool reads the secret with the person's Azure sign-in and copies it into the connection once (`connections/keyvault.py`); after a rotation in the vault, update the connection in Fabric too. *Typed*: held by the tool for 30 minutes, never saved in the project, and stored by Fabric, encrypted, in the connection. The Connect step reuses a Fabric connection with the same type and address by itself whatever is answered; *Reuse existing connections* starts a linked service's form on *Use an existing Fabric connection* only when Fabric has one that fits it.
+
 Not asked, so using their defaults: `target.git` (commit to the workspace's Git: off) and `security.sensitive` (no data-owner approval gate).
 Provisioning approval, the Spark workload approval and the typed confirmation before a real change are separate safeguards and are unchanged.
 
