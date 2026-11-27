@@ -390,17 +390,38 @@ STAGE_TITLES = {"static": "Static", "api": "API", "deployment": "Deployment", "r
 DEPLOY_NOTES = ("not deployed", "deployed definition differs from the generated file")
 
 
+def validate_plan(brief: dict | None, dest: dict | None) -> tuple[list[str], str]:
+    """The checks the Validate button runs, and why: those the approved brief agreed (Consult: validation depth), else the static check.
+    The API and deployment checks read the chosen workspace back (read-only); without a workspace only the static check runs, and the
+    note says so. Runtime is never started here: it is read from the recorded runs either way (2026-11-27: the button always ran static
+    only, whatever the brief said)."""
+    agreed = [s for s in (brief or {}).get("validate_stages") or [] if s in ("static", "api", "deployment")]
+    if not agreed:
+        return ["static"], "Static check (no approved brief says more)." if not brief else "Static check, as the approved brief agreed."
+    stages = sorted(set(agreed) | {"static"}, key=["static", "api", "deployment"].index)
+    if len(stages) > 1 and not (dest or {}).get("workspace_id"):
+        return ["static"], "The approved brief also asks to read the workspace back, but no Fabric workspace is chosen: static check only."
+    return stages, f"{', '.join(STAGE_TITLES[s] for s in stages)} checks, as the approved brief agreed."
+
+
 def validate(api: ApiClient, pid: str, val: dict | None, dest: dict | None = None) -> None:
-    st.markdown(theme.badge("Re-reads the source and the generated files. Nothing here reads or changes Fabric", "info"), unsafe_allow_html=True)
+    import options
+
+    stages, why = validate_plan(options.agreed(api, pid), dest)
+    reads = len(stages) > 1
+    st.markdown(theme.badge("Re-reads the source and the generated files, and reads the workspace back. Nothing here changes Fabric" if reads else
+                            "Re-reads the source and the generated files. Nothing here reads or changes Fabric", "info"), unsafe_allow_html=True)
+    st.caption(why)
     if st.button("Run validation", key="val-run", type="primary", disabled=not can("plans:generate"),
-                 help="Re-reads the source and the generated files and compares them, independently of the converter."):
-        if (job := run_job(lambda: api.run_stage(pid, "validate", validate_stages=["static"], idempotency_key=intent("validate")), "Validating",
+                 help="Re-reads the source and the generated files and compares them, independently of the converter."
+                      + (" Then reads the deployed pipelines back from the workspace (read-only)." if reads else "")):
+        if (job := run_job(lambda: api.run_stage(pid, "validate", validate_stages=stages, idempotency_key=intent("validate")), "Validating",
                            intent_name="validate")) and job["state"] == "succeeded":
             st.rerun()
     if not val or not val.get("available"):
         empty_state("Not validated yet", (val or {}).get("needs", "Run validation."))
         return
-    _validation_body(val, show=("static",))
+    _validation_body(val, show=tuple(stages))
     _checked_elsewhere(val)
     explain_for_step(api, pid, "validate")
 

@@ -4,7 +4,10 @@ Code: `src/adf2fabric/agent/deployment/fabric_deploy.py` (pipelines, schedules) 
 
 ## Behaviour
 
-- **Dry run by default.** `--apply` is required to write to the workspace.
+- **Dry run by default.** `--apply` is required to write to the workspace. Since 2026-11-27 the CLI, like the API, refuses `--apply`
+  unless a dry run of (at least) the same pipelines in the same workspace, with the same `--allow-unbound` / `--overwrite-existing`
+  choice, refused nothing within the last hour (`record.dry_run_ok`). `--schedules-only`, `--triggers-only` and `--copy-jobs-only`
+  write no pipeline and are not affected.
 - **Ordering.** Child pipelines deploy first so each `ExecutePipeline` parent gets the real item id.
 - **Placeholders.** Workspace item ids (notebook, dataflow, Spark job) stay unbound after conversion. Deploy refuses unbound placeholders unless `--allow-unbound`. It always refuses a pipeline that still holds a Fail activity the converter put where it could not convert one (error code `ADF2FABRIC_...`, at any depth): such a pipeline deploys cleanly and then stops every run there (`fabric_deploy.tool_fail_placeholders`, 2026-11-26). A Fail activity authored in ADF is deployed as it is.
 - **Same-name pipelines this project did not deploy (2026-11-27).** Deploy updates a pipeline of the same name in place. One this project deployed to the workspace before (its deploy record, `record.deployed_here`) is always updated. Any other (made by hand in Fabric, or by another project) is refused and named, by the dry run and the real deploy alike, until a person confirms overwriting it: UI Deploy option *Overwrite pipelines this project did not deploy*, CLI `--overwrite-existing`, API `allow_overwrite: true` (a real deploy with it needs `migration:execute`, and a dry run with the same choice). The check is skipped only when the approved brief answers `target.existing` with *Update it from ADF* for a workspace it does not call production (`brief_record.overwrite_check`; no approved brief = check). A parent whose child is refused this way is refused too. Checked live with read-only dry runs on 27 Nov.

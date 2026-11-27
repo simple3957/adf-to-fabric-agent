@@ -72,7 +72,10 @@ the existing nine steps and flows.
       notebook, lakehouse or child pipeline the pipelines use ("In Fabric / Not in Fabric"), and every connection ("Exists / Not found").
       Then come the API and Deployment dropdowns with every check. Only what was read is listed. If the read itself fails, the step
       says so and claims nothing.
-    - **Validate step:** runs the static check only. It shows the overall badge, the Static badge, the results table, and a Static
+    - **Validate step:** runs the checks the approved brief agreed (Consult: validation depth; `panels_ext.validate_plan`, since
+      2026-11-27; before that it always ran the static check only): the static check, plus the API and deployment checks (reading the
+      chosen workspace back, read-only) when the depth includes them and a workspace is chosen. Without an approved brief, or without a
+      workspace, it runs the static check and says why. Runtime is never started here. It shows the overall badge, the Static badge, the results table, and a Static
       dropdown with every check (failing first, passing ones too). Two plain lines say where the other checks are: "Deployment: read
       back from Fabric on the Deploy step (time): n of m item(s) as expected", or why there is no current read-back. "Runtime: recorded
       when the pipelines run in Fabric". It never shows a red "not deployed": components that only the read-back reports are left out

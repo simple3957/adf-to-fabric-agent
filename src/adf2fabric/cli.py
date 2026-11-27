@@ -1778,6 +1778,15 @@ def deploy_cmd(project_name: str, workspace_id: str, pipelines: tuple[str, ...],
     if not items and not copy_jobs_only:
         click.secho("Nothing to deploy (run `convert` first).", fg="yellow")
         sys.exit(1)
+    if apply_ and not no_pipelines:  # the API's rule (2026-11-27: the CLI wrote pipelines without a preview)
+        from adf2fabric.agent.deployment import record as _record
+
+        if not _record.dry_run_ok(store.project_dir(slugify(project_name)), workspace_id, [i.name for i in items],
+                                  allow_unbound=allow_unbound, allow_overwrite=overwrite_existing):
+            click.secho("Deploy refused: run the same command without --apply first. A real deploy needs a dry run of (at least) these "
+                        "pipelines in this workspace, with the same --allow-unbound / --overwrite-existing choice, that refused nothing, "
+                        "within the last hour.", fg="red", err=True)
+            sys.exit(1)
     try:
         credential, _ = build_credential(credential_from(auth, **auth_env))
         from adf2fabric.agent.deployment.fabric_deploy import FABRIC_SCOPE
