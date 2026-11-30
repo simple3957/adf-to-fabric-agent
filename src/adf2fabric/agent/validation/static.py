@@ -685,7 +685,11 @@ def connections_and_secrets(inp: Inputs, c: Collector) -> None:
     for f in inp.src.of("integration_runtime"):
         c.comp(f"integration_runtime:{f.name}", "integration_runtime", S.not_applicable, note="Fabric has no integration runtime to migrate to (see the dependency inventory)")
     for f in inp.src.of("dataflow"):
-        c.comp(f"dataflow:{f.name}", "dataflow", S.unverified, note="mapping data flows are scaffolded, not converted")
+        # A mapping data flow is translated to a Fabric notebook by fixed rules (agent/workloads/dataflow.py; live-proven 2026-11-17). Whether
+        # the notebook does what the data flow did cannot be read from files: only a recorded run proves it (2026-11-27: the note said
+        # "scaffolded, not converted", which stopped being true on 2026-11-15).
+        c.comp(f"dataflow:{f.name}", "dataflow", S.unverified,
+               note="translated to a Fabric notebook by fixed rules (Spark workloads); a static check cannot prove it equal, only a recorded run can")
     c.add("connections_secrets.identity", K.connections_secrets, R.NOT_RUN, "Identity (workspace identity, service principal) usage of connections is not stored in generated files; the API stage reads connection credential types.",
           required=False)
 

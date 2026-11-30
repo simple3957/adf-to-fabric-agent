@@ -362,7 +362,9 @@ Probe items left in the workspace for you to delete in the portal: notebook `zz_
 * the `ipynb` metadata keys that attach a default lakehouse / Environment (so none are generated: the lakehouse is a required resource);
 * `language` values for R Spark jobs (none is generated);
 * a Databricks-to-Fabric dbutils mapping (Microsoft has no such guide: the rewrite table is limited to documented names);
-* running a Spark Job Definition created by `workloads-deploy` (its definition follows the documented format but no job was run).
+* ~~running a Spark Job Definition created by `workloads-deploy`~~ verified 2026-11-17: the generated SJD `hdi_sales_summary` was created and
+  run directly through the Job Scheduler (Completed; 9 of 9 rows equal an independent calculation). Running it from the converted pipeline's
+  `FabricSparkJobDefinition` activity is described below (2026-11-19) but has no local evidence file yet.
 
 ## Limits
 

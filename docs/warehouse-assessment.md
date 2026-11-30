@@ -2,7 +2,10 @@
 
 The evidence base for the warehouse migration framework, with the first source being the Synapse dedicated SQL pool and the target an approved Fabric Warehouse.
 
-**Status: assessment only.** No framework code exists yet, and no source, ADF or Fabric resource has been changed.
+**Status (updated 2026-11-27):** this page is the original assessment of 2026-10-15. The framework it led to now exists
+(`src/adf2fabric/agent/warehouse/`; CLI `warehouse-assess`, `warehouse-migrate`, `warehouse-repoint`) and ran once, on 2026-10-15/16,
+from Parquet exports of the pool taken on 2026-10-13 (the pool was not read live): validation compared row counts only (17 tables
+match, 2 not run), and column types, views and procedures were not compared. The assessment below is kept as written.
 Labels: **[V]** verified on 2026-10-15 (read-only, from the live resource or the file named); **[I]** inferred; **[U]** unknown or blocked.
 
 ## 1. Evidence register

@@ -1,7 +1,19 @@
-# Status briefing (2026-11-04)
+# Status briefing (written 2026-11-04, last updated 2026-11-27)
 
 Replaces the briefing of 2026-10-16, which predated `verify`, `deploy-notebook`, `git-commit`, provisioning, workloads, validation and
 `output-check`. Command list: CLAUDE.md. What a person must supply, and where: [manual-inputs.md](manual-inputs.md).
+
+Since 2026-11-24 (details in [consultation.md](consultation.md), [deploy.md](deploy.md), [connections.md](connections.md)):
+
+- **CDC**: ADF change data capture converts to a Fabric Copy job in CDC mode (live 2026-11-19; the snapshot equal to ADF's target, the
+  incremental round equal to the source).
+- **Consultation**: a production question asked first and never pre-answered; real runs need a validation depth of "run", a non-production
+  workspace and a stated test-run write target; model-proposed options off by default; a Spark question for Databricks Job / HDInsight
+  activities; selected pipelines bring the pipelines they call; Pilot only with dependency waves; honest Key Vault and typed-secret wording.
+- **Deploy safety**: a pipeline holding a converter Fail placeholder is always refused; a same-name pipeline this project did not deploy is
+  refused until a person confirms overwriting it; the CLI's `deploy --apply` and `verify --apply` follow the same rules as the API.
+- **Tenants**: each linked service's Entra tenant is found (stated, resource id, Resource Graph, managed identity) instead of assumed.
+- **Validate** runs the checks the approved brief agreed (it ran the static check only).
 
 ## Proven live
 
@@ -42,9 +54,9 @@ Fabric UI, deploy then used the library, and all eight Fabric values equal the A
 | Datasets | Done | Inlined as `datasetSettings` |
 | Data flows | Built 2026-11-15; a translated notebook ran in Fabric on 2026-11-17 with output identical to ADF's (filter, derive, aggregate; 10 rows) | A mapping data flow's script is translated to a PySpark notebook by fixed rules and run from a Notebook activity; untranslated steps (pivot, alter row, column patterns ...) raise and are listed, and with `ADF2FABRIC_LLM=on` a person can accept a model draft for one (`assist-dataflow`, built 2026-11-17, no live model call yet); wrangling data flows are generated as a Dataflow Gen2 definition (built 2026-11-17, no live test source) |
 | Triggers | Partial | Schedule and tumbling window convert (created disabled). A real tumbling window trigger was never read correctly before 2026-11-18 (fixed); its window parameters now read Fabric's interval-based schedule (`pipeline()?.TriggerEvent?.windowStartTimeUtc`), which is portal-only (no public API), and the window values were equal to ADF in a live run. Storage and custom event triggers become an event bridge (2026-11-19): an Event Grid subscription with the same filters and a Logic App that starts the Fabric pipeline with the same parameters; the tool writes the ARM template (`deploy --triggers`), a person deploys it. Run live 2026-11-19 (service principal mode): the parameters a storage and a custom event produced in Fabric equal ADF's, and Event Grid filtered as ADF did. It replaced the Activator form of 2026-11-18 |
-| Connections | Partial | Auto-create for SQL/Synapse, ADLS Gen2, Blob, REST, Databricks; about 50 other types get a verdict only; OAuth and gateway are manual |
+| Connections | Partial | Auto-create for SQL/Synapse, ADLS Gen2, Blob, REST, Databricks; about 50 other types get a verdict only; OAuth and gateway are manual. Each data source's tenant is looked up (2026-11-27, `connections/tenancy.py`); a resource in a tenant whose Azure CLI sign-in expired stays unknown until the person signs in again |
 | Storage | Partial | ADLS Gen2 shortcuts and CSV/Parquet repointing; other stores, `wasbs://` and computed paths stay as written |
-| Spark workloads | Built, CLI only | Generate, approve, deploy, record-run for Databricks notebooks, and for the notebook and Python file tasks of a Databricks Job activity (job read with `jobs/get`, live 2026-11-13; job parameters, base parameters and Python arguments mapped to notebook parameters, run live in Fabric 2026-11-13 with outputs equal to Databricks; other task types stay blocked); a job environment's PyPI packages and workspace wheels become a Fabric Environment (live 2026-11-13); cluster (task) libraries, JARs, Volumes/DBFS files are not migrated |
+| Spark workloads | Built; in the UI since 2026-11-16 (generate on Convert, approve and create on Deploy); recording a run is CLI only (`workloads-record-run`) | Generate, approve, deploy, record-run for Databricks notebooks, and for the notebook and Python file tasks of a Databricks Job activity (job read with `jobs/get`, live 2026-11-13; job parameters, base parameters and Python arguments mapped to notebook parameters, run live in Fabric 2026-11-13 with outputs equal to Databricks; other task types stay blocked); a job environment's PyPI packages and workspace wheels become a Fabric Environment (live 2026-11-13); cluster (task) libraries, JARs, Volumes/DBFS files are not migrated |
 | Compute (pools, environments) | Built | `compute-deploy` creation not tested (its fake-only test was removed 2026-11-11; provisioning created the same items live) |
 | Provisioning | Partial live | Pool and environment live; workspace, capacity, roles, lakehouse, ARM capacity never run live, and their fake-only tests were removed 2026-11-11 |
 | Run and compare (`verify`) | Done, live | Compares by activity facts; needs a baseline run |
@@ -52,7 +64,7 @@ Fabric UI, deploy then used the library, and all eight Fabric values equal the A
 | Validation | Done, live | |
 | `git-commit` | Built | Never run against a Git-connected workspace (none exists) |
 | CDC -> Copy job | Done, live 2026-11-19 | Generated for native CDC Azure SQL -> Azure SQL (merge by keys, disabled schedule); other stores and settings are manual with the reason |
-| UI | 9 steps | No screen for workloads, compute deploy, shortcuts, notebook deploy, git-commit (see [ui.md](ui.md)); diagnose and output-check are on the Report step |
+| UI | 9 steps | Generated notebooks, Spark jobs and Environments are translated, approved and created in the UI (since 2026-11-16). No screen for compute deploy, shortcuts, schedules, Copy jobs, event bridges or git-commit: CLI only (see [ui.md](ui.md)); diagnose and output-check are on the Report step |
 
 ## Open on the sample project
 
@@ -63,7 +75,12 @@ Fabric UI, deploy then used the library, and all eight Fabric values equal the A
 
 ## Known issues
 
-- None open. `workloads-generate` run without the code used to replace a generated, approved record with `blocked`; since 2026-11-05 it
+- Open (2026-11-27): the local evidence for `PL_HDI_Spark_Test` (`projects/hdi-spark-test/verification/`) still records the failed run of
+  2026-11-17; the run that completed after the activity-type fix (2026-11-19) has no evidence file yet. A re-run through the pipeline is due.
+- Open: the Databricks Job tests of 2026-11-13 (below) are described here, not recorded as evidence files.
+- Open: `tests/test_live.py` defaults to project `adf2fabricv1-ui-check`, which exists on one machine only; elsewhere set
+  `ADF2FABRIC_LIVE_PROJECT`.
+- Fixed: `workloads-generate` run without the code used to replace a generated, approved record with `blocked`; since 2026-11-05 it
   keeps the earlier record and says so ([workload-migration.md](workload-migration.md)).
 
 ## Known test issue

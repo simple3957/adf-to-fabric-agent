@@ -39,9 +39,10 @@ by the Connect step (`LinkedServiceToConnectionId`).
 | Input | Where | Notes |
 |---|---|---|
 | Whether notebooks move to Fabric Spark at all | UI (Consult) | Default keeps Databricks |
-| Generating the Fabric notebook or Spark job, **approving** it, deploying it, recording its first real run | **CLI only**: `workloads-generate`, `workloads-approve`, `workloads-deploy`, `workloads-record-run` | The UI only *assesses* workloads. A generated artifact is not a verified one |
-| The source code of a Databricks notebook (a token, or a file) | **CLI only**: `fetch-databricks-notebooks`, `workloads-generate --source` | Fetched only when authorised |
-| The lakehouse / OneLake workspace the notebook writes to | **CLI only**: `workloads-generate --lakehouse-id ...` | |
+| Generating the Fabric notebook or Spark job, **approving** it, deploying it | UI (since 2026-11-16): Convert (*Translate the code*), Deploy (read and approve, then create); or CLI `workloads-generate`, `workloads-approve`, `workloads-deploy` | A generated artifact is not a verified one |
+| Recording its first real run | **CLI only**: `workloads-record-run` | Only this sets `execution.status` |
+| The source code of a Databricks notebook (a token, or a file) | UI: *Translate the code* reads it with your Azure CLI sign-in when you allow it; or CLI `fetch-databricks-notebooks`, `workloads-generate --source` | Fetched only when authorised |
+| The lakehouse / OneLake workspace the notebook writes to | UI: the lakehouse verified on the Plan step for the chosen workspace; or CLI `workloads-generate --lakehouse-id ...` | |
 | A compute sources file describing existing clusters | **CLI only**: `convert --compute-sources` | Otherwise a Databricks activity with an existing cluster stays manual |
 
 ## Storage (opt-in)

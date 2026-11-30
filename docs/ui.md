@@ -143,7 +143,7 @@ Checked against the API routes and the CLI on 2026-10-29. Everything the API exp
 | Generate Spark notebooks and jobs (fetching their code), and record a run | `workloads-generate`, `workloads-record-run` | The UI assesses them (Review > Compute), generates them (Convert, *Translate the code*), approves what was generated and creates approved notebooks on Deploy (since 2026-11-16), and binds a notebook already in the workspace to its generated notebook (Check / Bind; see [workload-migration.md](workload-migration.md)) |
 | Deploy proposed Spark pools and environments | `compute-deploy` | Review shows the proposals; creating them is CLI |
 | Storage map, OneLake shortcuts | `storage-map`, `create-shortcut` | Needed before Convert can repoint storage |
-| Notebook deploy, Git commit | `deploy-notebook`, `git-commit` | Notebooks are not deployed by Deploy |
+| Notebook deploy, Git commit | `deploy-notebook`, `git-commit` | Deploy creates the generated notebooks a person approved (since 2026-11-16, row above); `deploy-notebook` is for a notebook file of your own. Git commit is CLI only |
 | Users and audit log | `auth-user-*`, `audit-verify` (the API has admin routes, no UI) | Administration |
 
 ## Things that go wrong in use, and what the UI does
