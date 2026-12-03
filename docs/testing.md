@@ -34,10 +34,19 @@ ADF test fails when someone changed the factory after the project last read it.
 
 The removed tests were the only checks of these behaviours. Nothing tests them now:
 
-* error handling: 401, 403 and 404 answers, timeouts, retries, a workspace with no capacity;
+* error handling: timeouts, retries, a workspace with no capacity (401, 403 and 404 answers are tested again, below);
 * writes: deploy, create a notebook, create a connection, provisioning, triggers, `git-commit`.
-  Real write tests were not added, because only reads were agreed.
-* the API's route-by-role permission table (`test_api_security.py`), the API routes and the UI pages that ran on demo data;
+  Real write tests were not added, because only reads were agreed. What is tested is the refusal before a write: the dry-run rules
+  (`test_validate_and_deploy_follow_rules.py`, `test_deploy_overwrite.py`, `test_deploy_schedules_and_copy_jobs.py`) and the confirmation
+  every Fabric-changing route needs (`test_api_permissions.py`);
+* the API routes' behaviour and the UI pages that ran on demo data.
+
+Tested again since 2026-12-03, without stand-ins (`tests/test_api_permissions.py`): the route-by-role permission table. Users of each role
+are made by the real user store and call the real app in token mode. `ROUTES` pins every route's permission (a new route fails until it
+is added); each role gets 403 exactly where it lacks one; no token is a 401; each stage's own permission; another organisation's project
+is a 404; a workspace outside the user's grants is refused; ten Fabric-changing or accepting routes refuse without `confirm: true` and
+then change no project file and audit nothing as started. A route that would call Azure or Fabric (or sign this machine in or out) is
+only sent where it must be refused.
 * SQL Server, ADLS and Databricks discovery, and source intake from ARM.
 
 ## Before saying a stage works

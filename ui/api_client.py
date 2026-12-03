@@ -279,7 +279,9 @@ class ApiClient:
         return self._put(f"/projects/{pid}/connections/{ls}/secrets", {"field": field, "value": value})["held"]
 
     def clear_secrets(self, pid: str, ls: Optional[str] = None) -> int:
-        return self._request("DELETE", f"/projects/{pid}/connections/secrets", params={"ls": ls} if ls else None)["cleared"]
+        # an empty JSON body: the server refuses any change sent without application/json (415), and a DELETE with no body has none
+        # (2026-12-03: this button always failed with 415)
+        return self._request("DELETE", f"/projects/{pid}/connections/secrets", json={}, params={"ls": ls} if ls else None)["cleared"]
 
     def test_connection(self, pid: str, ls: str) -> dict:
         return self._post(f"/projects/{pid}/connections/{ls}/test")

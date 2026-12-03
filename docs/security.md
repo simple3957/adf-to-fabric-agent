@@ -1,7 +1,9 @@
 # Security: trust boundaries, roles, authentication and what is not yet covered
 
 **Status: hardened, not certified production-secure.** The controls below are implemented. Their negative tests (`tests/test_api_security.py`) ran the API on demo
-data and were removed with every stand-in on 2026-11-11, so most of them are **not tested automatically now**; see [testing.md](testing.md). The application must not be described as production-secure until the deployment checks at the end
+data and were removed with every stand-in on 2026-11-11. Since 2026-12-03 `tests/test_api_permissions.py` checks again, with real users
+and tokens and no stand-ins: every route's permission, each role's 401/403 answers, stage permissions, organisation scoping (404), workspace
+grants, and that every Fabric-changing route refuses without `confirm: true`. The other controls are **not tested automatically now**; see [testing.md](testing.md). The application must not be described as production-secure until the deployment checks at the end
 have been completed and an independent review has been done. See "Remaining limitations".
 
 ## Trust boundaries
@@ -68,7 +70,7 @@ it (`azure:use`) acts through that session, restricted to the subscriptions, ten
 
 Planning does not imply executing, and approving does not imply executing: an analyst prepares everything; changing the target needs
 `migration:execute`; creating a workspace identity needs both `provision:approve` and `migration:execute`. Give one person both only if
-your process allows it. The hand-written route-by-role test table was removed on 2026-11-11 (it ran on demo data), so no test checks this now.
+your process allows it. `tests/test_api_permissions.py` (2026-12-03) checks this for every route and role, with real users and tokens.
 
 ## Scoping (tenancy)
 
@@ -109,7 +111,7 @@ to append-only storage for real assurance. Read your organisation's events with 
 
 ## Provisioning, validation and the guided UI routes
 
-These are exposed over HTTP, each with its own permission (the route-by-role test table that listed every one was removed on 2026-11-11):
+These are exposed over HTTP, each with its own permission (`ROUTES` in `tests/test_api_permissions.py` lists every one; a new route fails that test until it is added):
 
 | Route | Permission |
 |---|---|
