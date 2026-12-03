@@ -77,7 +77,7 @@ Fabric UI, deploy then used the library, and all eight Fabric values equal the A
 
 - Open (2026-11-27): the local evidence for `PL_HDI_Spark_Test` (`projects/hdi-spark-test/verification/`) still records the failed run of
   2026-11-17; the run that completed after the activity-type fix (2026-11-19) has no evidence file yet. A re-run through the pipeline is due.
-- Open: the Databricks Job tests of 2026-11-13 (below) are described here, not recorded as evidence files.
+- Partly closed (2026-12-03): the Databricks Job tests of 2026-11-13 now have an evidence folder in project `adf2fabricv1` (`verification/databricks-job/`): both Fabric runs and every activity succeeded, and the parameters, task order and libraries equal the Databricks jobs, read back from Fabric. The row-for-row output comparison with Databricks was not kept and cannot be repeated while the factory's subscription is out of credits (its storage account is disabled).
 - Open: `tests/test_live.py` defaults to project `adf2fabricv1-ui-check`, which exists on one machine only; elsewhere set
   `ADF2FABRIC_LIVE_PROJECT`.
 - Fixed: `workloads-generate` run without the code used to replace a generated, approved record with `blocked`; since 2026-11-05 it
