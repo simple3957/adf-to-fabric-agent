@@ -525,6 +525,16 @@ def _source_checks(findings: list[dict]) -> None:
 
 
 # ---- 4. deploy ------------------------------------------------------------------------------------------------------------
+def extras_defaults(brief: dict | None, conversion: dict | None) -> dict:
+    """Which of the extras Deploy offers (schedules, Copy jobs) and their starting values. Schedules follow the approved brief
+    ('Recreate them switched off' or 'Leave them out'); without one, the Consult recommendation (switched off). Copy jobs are ticked when
+    the project has any: a created Copy job does not run until someone runs it or enables its schedule, which is created disabled."""
+    conv = conversion or {}
+    has_sched = bool(conv.get("schedules"))
+    return {"schedules": has_sched, "schedules_on": has_sched and (bool(brief.get("schedules")) if brief else True),
+            "copy_jobs": bool(conv.get("copy_jobs")), "copy_jobs_on": bool(conv.get("copy_jobs"))}
+
+
 def deploy(api: ApiClient, pid: str, dest: dict, conversion: dict | None, result: dict | None) -> None:
     if not dest.get("workspace_id"):
         st.warning("Connect a Fabric workspace on the **Connections** page first.")
@@ -545,6 +555,20 @@ def deploy(api: ApiClient, pid: str, dest: dict, conversion: dict | None, result
         overwrite = st.checkbox("Overwrite pipelines this project did not deploy", value=False, key="dep-overwrite",
                                 help="A pipeline of the same name made by hand in Fabric, or by another project, is replaced. Check it in Fabric "
                                      "first: what was changed there is lost. Pipelines this project deployed before are always updated.")
+        ex = extras_defaults(brief, conversion)
+        sched = jobs = False
+        if ex["schedules"]:
+            n = sum((conversion or {})["schedules"].values())
+            options.seed(f"dep-sched-{pid}-{ver}", ex["schedules_on"])
+            sched = st.checkbox(f"Create the schedules, switched off ({n} from ADF triggers)", key=f"dep-sched-{pid}-{ver}",
+                                help="Each deployed pipeline gets the schedules made from its ADF triggers, switched off so nothing runs twice "
+                                     "while ADF still runs. A schedule that already exists is left as it is. Switch them on in Fabric at cutover.")
+        if ex["copy_jobs"]:
+            options.seed(f"dep-cj-{pid}-{ver}", ex["copy_jobs_on"])
+            jobs = st.checkbox(f"Create the Copy jobs ({len(conversion['copy_jobs'])} from ADF change data capture)", key=f"dep-cj-{pid}-{ver}",
+                               help="A Copy job in CDC mode per ADF change data capture resource, with its schedule switched off. A Copy job "
+                                    "already in the workspace is never changed (that would reset its position). It does not run until "
+                                    "someone runs it or switches its schedule on, after stopping the ADF change data capture.")
     refused = (read(api, "brief", pid) or {}).get("deploy_refused") or ""
     if refused:  # the server refuses the real deploy for this workspace: say so before the dry run, not after the last click
         st.error("The real deploy to this workspace will be refused. " + refused)
@@ -556,7 +580,7 @@ def deploy(api: ApiClient, pid: str, dest: dict, conversion: dict | None, result
     if st.session_state.pop("dep-autorun", False):
         stage = "deploy_dry_run"
     refused = [r["name"] for r in (result or {}).get("results", []) if r.get("action") in ("failed", "refused")]
-    sig = (tuple(sorted(pipes)), bool(children), bool(unbound), bool(overwrite))
+    sig = (tuple(sorted(pipes)), bool(children), bool(unbound), bool(overwrite), bool(sched), bool(jobs))
     stale_dry = bool(result) and not result.get("applied") and st.session_state.get("deploy_sig", {}).get(pid) != sig
     dry_done = bool(result) and not refused and not stale_dry  # the server wants a dry run of these pipelines and options with nothing refused
     if stale_dry:
@@ -588,7 +612,11 @@ def deploy(api: ApiClient, pid: str, dest: dict, conversion: dict | None, result
     if asking:
         n = len([r for r in (result or {}).get("results", []) if r.get("action") not in ("failed", "refused")])
         waits = [r for r in (result or {}).get("results", []) if r.get("action") == "pending"]
+        new_s = sum(1 for x in (result or {}).get("schedules") or [] if x.get("action") == "create")
+        new_j = sum(1 for x in (result or {}).get("copy_jobs") or [] if x.get("action") == "create")
         b.warning(f"Deploy {n} pipeline(s) to Fabric for real? This creates or updates them in the workspace."
+                  + (f" It also creates {new_s} schedule(s), switched off." if new_s else "")
+                  + (f" It also creates {new_j} Copy job(s) (schedules switched off)." if new_j else "")
                   + (f" {len(waits)} of them run generated notebooks this workspace does not have yet: Deploy first creates those notebooks "
                      "here (you are recorded as accepting them) and converts again with their ids." if waits else ""))
         yes, no = b.columns(2)
@@ -600,7 +628,7 @@ def deploy(api: ApiClient, pid: str, dest: dict, conversion: dict | None, result
             st.rerun()
     if stage:
         job = run_job(lambda: api.run_stage(pid, stage, pipelines=pipes, with_children=children, allow_unbound=unbound, confirm=(stage == "deploy_apply"),
-                                            idempotency_key=intent(stage), allow_overwrite=overwrite),
+                                            idempotency_key=intent(stage), allow_overwrite=overwrite, schedules=bool(sched), copy_jobs=bool(jobs)),
                       "Deploy (dry run)" if stage == "deploy_dry_run" else "Deploy", intent_name=stage)
         if job and job["state"] == "succeeded":
             st.session_state.setdefault("deploy", {})[pid] = job["result"]
@@ -616,6 +644,19 @@ def deploy(api: ApiClient, pid: str, dest: dict, conversion: dict | None, result
         if result.get("libraries"):  # the Variable Library holding the factory's global parameters, handled before the pipelines
             st.dataframe([{"variable library": x["name"], "action": x["action"], "detail": x.get("detail") or ""}
                           for x in result["libraries"]], hide_index=True)
+        if result.get("schedules"):
+            st.markdown("##### Schedules (switched off)")
+            st.dataframe([{"pipeline": x["pipeline"], "ADF trigger": x["trigger"], "action": x["action"], "detail": x.get("detail") or ""}
+                          for x in result["schedules"]], hide_index=True)
+            st.caption("Switch them on in Fabric at cutover, after stopping the ADF triggers, so nothing runs twice.")
+        if result.get("copy_jobs"):
+            st.markdown("##### Copy jobs")
+            st.dataframe([{"Copy job": x["name"], "action": x["action"], "detail": x.get("detail") or "", "schedule": x.get("schedule") or ""}
+                          for x in result["copy_jobs"]], hide_index=True)
+            if result.get("copy_job_steps"):
+                with st.expander("Steps for a person, per Copy job"):
+                    for s in result["copy_job_steps"]:
+                        st.markdown(f"- {theme.esc(s)}")
     readback(api, pid, result)
     explain_for_step(api, pid, "deploy")
     panels_results.results(api, pid, key="dep-res")

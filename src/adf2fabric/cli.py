@@ -1782,9 +1782,10 @@ def deploy_cmd(project_name: str, workspace_id: str, pipelines: tuple[str, ...],
         from adf2fabric.agent.deployment import record as _record
 
         if not _record.dry_run_ok(store.project_dir(slugify(project_name)), workspace_id, [i.name for i in items],
-                                  allow_unbound=allow_unbound, allow_overwrite=overwrite_existing):
+                                  allow_unbound=allow_unbound, allow_overwrite=overwrite_existing, schedules=schedules, copy_jobs=copy_jobs):
             click.secho("Deploy refused: run the same command without --apply first. A real deploy needs a dry run of (at least) these "
-                        "pipelines in this workspace, with the same --allow-unbound / --overwrite-existing choice, that refused nothing, "
+                        "pipelines in this workspace, with the same --allow-unbound / --overwrite-existing / --schedules / --copy-jobs "
+                        "choice, that refused nothing, "
                         "within the last hour.", fg="red", err=True)
             sys.exit(1)
     try:
@@ -1810,7 +1811,8 @@ def deploy_cmd(project_name: str, workspace_id: str, pipelines: tuple[str, ...],
                 deploy_record.note_apply(pdir, workspace_id, results)
             else:
                 deploy_record.note_dry_run(pdir, workspace_id, [i.name for i in items], sum(1 for r in results if r.action in ("failed", "refused")),
-                                           allow_unbound=allow_unbound, allow_overwrite=overwrite_existing)
+                                           allow_unbound=allow_unbound, allow_overwrite=overwrite_existing, schedules=schedules,
+                                           copy_jobs=copy_jobs)
             if apply_:
                 _explain_pipelines(store, project_name, workspace_id)
     except (DeployError, CredentialUnavailable) as exc:
@@ -1836,29 +1838,23 @@ def deploy_cmd(project_name: str, workspace_id: str, pipelines: tuple[str, ...],
             click.echo(f"      invokes: {', '.join(r.children)} (deployed first; their Fabric ids are filled in)")
     failed_schedules = False
     if schedules:
-        from adf2fabric.agent.deployment.fabric_deploy import ScheduleItem, deploy_schedules, list_pipelines_by_name
+        from adf2fabric.agent.deployment import extras
 
         deployed = ({i.name for i in items} if no_pipelines
                     else {r.name for r in results if r.action in ("create", "update")})
-        sched_items = [
-            ScheduleItem(p.fabric_pipeline_name, t.name, body)
-            for p in conversion.pipelines if p.fabric_pipeline_name in deployed
-            for t in p.triggers if t.schedules for body in t.schedules]
         click.echo("SCHEDULES (generated from ADF triggers; created disabled unless --enable-schedules)")
-        if not sched_items:
+        try:
+            sres = extras.schedules(client, workspace_id, conversion, deployed, apply=apply_, enable=enable_schedules)
+        except DeployError as exc:
+            click.secho(f"  schedules failed: {exc}", fg="red", err=True)
+            sys.exit(1)
+        if not sres:
             click.echo("  none: no deployed pipeline has a generated schedule.")
-        else:
-            try:
-                ids = list_pipelines_by_name(client, workspace_id)
-                sres = deploy_schedules(client, workspace_id, sched_items, ids, apply=apply_, enable=enable_schedules)
-            except DeployError as exc:
-                click.secho(f"  schedules failed: {exc}", fg="red", err=True)
-                sys.exit(1)
-            scolours = {"create": "green", "exists": "yellow", "skipped": "yellow", "failed": "red"}
-            for r in sres:
-                click.secho(f"  - {r.pipeline} / {r.trigger}: {r.action}{f' [{r.schedule_id}]' if r.schedule_id else ''}"
-                            f" - {r.detail}", fg=scolours[r.action])
-            failed_schedules = any(r.action == "failed" for r in sres)
+        scolours = {"create": "green", "exists": "yellow", "skipped": "yellow", "failed": "red"}
+        for r in sres:
+            click.secho(f"  - {r.pipeline} / {r.trigger}: {r.action}{f' [{r.schedule_id}]' if r.schedule_id else ''}"
+                        f" - {r.detail}", fg=scolours[r.action])
+        failed_schedules = any(r.action == "failed" for r in sres)
     if triggers:
         failed_schedules = _deploy_triggers(store, project_name, conversion, client, workspace_id, fabric_token, items, results,
                                             no_pipelines=no_pipelines, identity=bridge_identity, client_id=bridge_client_id) or failed_schedules
@@ -1913,31 +1909,19 @@ def _deploy_triggers(store, project_name: str, conversion, client, workspace_id:
 
 def _deploy_copy_jobs(store, project_name: str, conversion, client, workspace_id: str, apply_: bool) -> bool:
     """The Copy job part of `deploy --copy-jobs`. True when something was refused or failed."""
-    import json as _json
-
-    from adf2fabric.agent.deployment.fabric_deploy import DeployError, deploy_copy_jobs
+    from adf2fabric.agent.deployment import extras
+    from adf2fabric.agent.deployment.fabric_deploy import DeployError
 
     click.echo("COPY JOBS (Fabric Copy jobs in CDC mode, from ADF change data capture resources)")
-    base = store.conversion_dir(project_name)
-    jobs = []
-    for n in conversion.copy_jobs:
-        if not n.file:
-            click.secho(f"  - {n.cdc}: manual - not generated: {'; '.join(n.reasons)}", fg="yellow")
-            continue
-        try:
-            jobs.append((n.copy_job, _json.loads((base / n.file).read_text(encoding="utf-8")), n.schedule))
-        except (OSError, ValueError) as exc:
-            click.secho(f"  - {n.cdc}: failed - the Copy job file could not be read ({type(exc).__name__}); convert again", fg="red")
-            return True
     if not conversion.copy_jobs:
         click.echo("  none: the factory has no change data capture resource.")
         return False
     try:
-        res = deploy_copy_jobs(client, workspace_id, jobs, apply=apply_)
+        res = extras.copy_jobs(client, workspace_id, conversion, store.conversion_dir(project_name), apply=apply_)
     except DeployError as exc:
         click.secho(f"  copy jobs failed: {exc}", fg="red", err=True)
         return True
-    colours = {"create": "green", "exists": "yellow", "refused": "red", "failed": "red"}
+    colours = {"create": "green", "exists": "yellow", "manual": "yellow", "refused": "red", "failed": "red"}
     for r in res:
         click.secho(f"  - {r.name}: {r.action}{f' [{r.item_id}]' if r.item_id else ''} - {r.detail}", fg=colours[r.action])
         if r.schedule:

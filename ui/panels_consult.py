@@ -263,9 +263,8 @@ def _settings(brief: dict) -> None:
             ("Notebooks to Fabric Spark", "Yes" if s.get("workloads_to_fabric") else "No (keep the source compute)"),
             ("Same-name pipelines this project did not deploy", "Checked by a person before Deploy overwrites them"
              if s.get("check_before_update", True) or production else "Overwritten by Deploy"),
-            # The UI's Deploy creates pipelines only: schedules, Copy jobs, event bridges and Git commits are CLI steps (2026-11-27: this said
-            # "Created switched off" although nothing here created them).
-            ("Schedules", "Switched off, by the CLI: `adf2fabric deploy --schedules` (not created by Deploy here)" if s.get("schedules") else "Left out"),
+            # Deploy creates the schedules (switched off) since 2026-12-03; event bridges and Git commits are still CLI steps.
+            ("Schedules", "Created switched off by Deploy (its option starts ticked)" if s.get("schedules") else "Left out (Deploy's option starts unticked)"),
             ("Validation stages", ", ".join(s.get("validate_stages") or [])),
             ("Real runs in Fabric", "Allowed" if s.get("allow_real_runs") else "Not allowed"),
             ("Test runs may write to", targets.get(s.get("run_targets") or "", "Not answered")),

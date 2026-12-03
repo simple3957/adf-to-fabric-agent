@@ -86,7 +86,10 @@ the existing nine steps and flows.
       files every time. The read-back counts only while it describes the chosen workspace: the same workspace, the generated files
       unchanged, and no deploy after it (`engine.readback_current`). Otherwise those two stages are left out, and the reason says
       "Deploy ... to read it back". The view carries `stages_selected`, `checks_by_stage` and `readback` (`at`, `current`, `note`, `items`).
-  * *Deployment*: which pipelines, include child pipelines, allow unbound connections.
+  * *Deployment*: which pipelines, include child pipelines, allow unbound connections, overwrite pipelines this project did not deploy,
+    and (when the conversion has them, since 2026-12-03) *Create the schedules, switched off* (starts from the brief's
+    `pipelines.triggers`) and *Create the Copy jobs*. The dry run and the deploy show a Schedules and a Copy jobs table; changing either
+    option asks for a new dry run. See [deploy.md](deploy.md).
   * *Run and compare*: which pipelines and how long to wait for each run.
   The server checks every choice again (names, convert-only choices, the real-run rules).
 * **"Why, and what to do" under Convert, Validate and Deploy.** After every convert, deploy, run and validation the server writes the

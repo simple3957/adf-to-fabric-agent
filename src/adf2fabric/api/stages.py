@@ -85,6 +85,9 @@ def conversion_summary(store: ProjectStore, pid: str, conv=None) -> dict[str, An
         filled_at_deploy=[q.name for q in conv.workspace_items if not q.bound and q.name.startswith("pipeline:")],
         preflight=[f.model_dump(mode="json") for f in conv.preflight],
         compatibility_findings=len(conv.compatibility), resolutions_used=res.exists(),
+        # what Deploy can add after the pipelines: generated schedules (per pipeline) and Copy jobs (from ADF change data capture)
+        schedules={p.source_pipeline: n for p in conv.pipelines if (n := sum(len(t.schedules or []) for t in p.triggers))},
+        copy_jobs=[{"name": n.copy_job, "status": n.status} for n in conv.copy_jobs],
         stale=bool(project.repository and conv.source_commit_sha != project.repository.commit_sha))
 
 
@@ -526,7 +529,9 @@ def _run_stage(c: Container, session: Session, pid: str, stage: str, log: Log, o
     if other:  # the converted pipelines name items of another workspace: deploying them here would run that workspace's notebooks
         raise StageError(other, ["Choose this workspace, create or bind its notebooks on Convert, and Convert again."])
     items = assemble_items(c.store, pid, options.get("pipelines"), bool(options.get("with_children")))
-    if not items:
+    conversion = c.store.load_conversion(pid) if c.store.has_conversion(pid) else None
+    want_jobs = bool(options.get("copy_jobs")) and bool(conversion and conversion.copy_jobs)
+    if not items and not want_jobs:
         raise StageError("Nothing to deploy.", ["Run the convert stage first."])
     held = {**waiting, **blocked}  # fabric pipeline name -> why it is not pushed in this call
     from adf2fabric.agent.consultation import brief_record as _brief
@@ -535,34 +540,55 @@ def _run_stage(c: Container, session: Session, pid: str, stage: str, log: Log, o
     # A same-name pipeline this project did not deploy is refused unless a person confirmed overwriting it, or the brief says "update"
     # outside production (2026-11-27: the Consult answer was asked but never read; deploy overwrote silently).
     owned = None if overwrite or not _brief.overwrite_check(c.store, pid) else deploy_record.deployed_here(c.store.project_dir(pid), workspace)
+    from adf2fabric.agent.deployment import extras
+
+    apply = stage == "deploy_apply"
     try:
         token = c.fabric_token(session)
         from adf2fabric.agent.conversion import variable_library
 
+        client = FabricClient(token)
         lib_results: list = []
-        results = deploy(FabricClient(token), workspace, [i for i in items if i.name not in held],
-                         apply=stage == "deploy_apply", allow_unbound=bool(options.get("allow_unbound")),
-                         libraries=variable_library.load(c.store.conversion_dir(pid)), library_results=lib_results, owned=owned)
+        results = deploy(client, workspace, [i for i in items if i.name not in held],
+                         apply=apply, allow_unbound=bool(options.get("allow_unbound")),
+                         libraries=variable_library.load(c.store.conversion_dir(pid)), library_results=lib_results, owned=owned) if items else []
     except DeployError as exc:
         raise StageError(str(exc)) from None
+    # After the pipelines (2026-12-03: the UI could not create these; only the CLI could). Schedules only for pipelines this call created
+    # or updated (or would, in a dry run), always disabled: a person enables them in Fabric at cutover. A failure here is reported with the
+    # pipelines' results, never hidden and never undoing them.
+    sched, jobs, extra_errors = [], [], []
+    if options.get("schedules") and conversion is not None:
+        try:
+            sched = extras.schedules(client, workspace, conversion, {r.name for r in results if r.action in ("create", "update")}, apply=apply)
+        except DeployError as exc:
+            extra_errors.append(f"Schedules were not handled: {exc}")
+    if want_jobs:
+        try:
+            jobs = extras.copy_jobs(client, workspace, conversion, c.store.conversion_dir(pid), apply=apply)
+        except DeployError as exc:
+            extra_errors.append(f"Copy jobs were not handled: {exc}")
+    log(f"Schedules: {len(sched)}, Copy jobs: {len(jobs)}" if options.get("schedules") or want_jobs else "Schedules and Copy jobs: not chosen")
     from adf2fabric.agent.deployment.fabric_deploy import DeployResult
 
     results += [DeployResult(n, "pending", detail=why) for n, why in sorted(waiting.items()) if any(i.name == n for i in items)]
     results += [DeployResult(n, "refused", detail=why) for n, why in sorted(blocked.items()) if any(i.name == n for i in items)]
     readback = None
     if stage == "deploy_apply":
-        deploy_record.note_apply(c.store.project_dir(pid), workspace, results)
-        readback = _read_back(c, session, pid, workspace, log)
+        if results:
+            deploy_record.note_apply(c.store.project_dir(pid), workspace, results)
+            readback = _read_back(c, session, pid, workspace, log)
     else:
         deploy_record.note_dry_run(c.store.project_dir(pid), workspace, [i.name for i in items], sum(1 for r in results if r.action in ("failed", "refused")),
-                                   allow_unbound=bool(options.get("allow_unbound")), allow_overwrite=overwrite)
+                                   allow_unbound=bool(options.get("allow_unbound")), allow_overwrite=overwrite,
+                                   schedules=bool(options.get("schedules")), copy_jobs=bool(options.get("copy_jobs")))
     from adf2fabric.project import bindings as bindings_mod
 
     from adf2fabric.agent.consultation import brief_record
 
     note = None  # another workspace's ids are refused before deploying
     refused = brief_record.workspace_mismatch(c.store, pid, workspace) if stage == "deploy_dry_run" else None
-    warnings = ([f"The real deploy to this workspace will be refused: {refused}"] if refused else []) + ([note] if note else [])
+    warnings = ([f"The real deploy to this workspace will be refused: {refused}"] if refused else []) + ([note] if note else []) + extra_errors
     from adf2fabric.agent.deployment.fabric_deploy import OVERWRITE_PROBLEM
 
     return {"applied": stage == "deploy_apply",
@@ -571,4 +597,5 @@ def _run_stage(c: Container, session: Session, pid: str, stage: str, log: Log, o
             # same-name pipelines this project did not deploy: the UI offers to overwrite them after a person checked them in Fabric
             "not_ours": sorted(r.name for r in results if r.action == "refused" and OVERWRITE_PROBLEM in (r.detail or "")),
             "libraries": [{"name": lr.name, "action": lr.action, "detail": lr.detail} for lr in lib_results],
+            **(extras.view(sched, jobs, conversion) if conversion is not None else {}),
             "warnings": warnings, "readback": readback}

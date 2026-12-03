@@ -1,13 +1,14 @@
 # Deploy
 
-Code: `src/adf2fabric/agent/deployment/fabric_deploy.py` (pipelines, schedules) and `compute_deploy.py` (pools, environments). CLI: `adf2fabric deploy`, `adf2fabric compute-deploy`.
+Code: `src/adf2fabric/agent/deployment/fabric_deploy.py` (pipelines, schedules), `extras.py` (schedules and Copy jobs after the pipelines, shared by the CLI and the API) and `compute_deploy.py` (pools, environments). CLI: `adf2fabric deploy`, `adf2fabric compute-deploy`.
 
 ## Behaviour
 
 - **Dry run by default.** `--apply` is required to write to the workspace. Since 2026-11-27 the CLI, like the API, refuses `--apply`
   unless a dry run of (at least) the same pipelines in the same workspace, with the same `--allow-unbound` / `--overwrite-existing`
-  choice, refused nothing within the last hour (`record.dry_run_ok`). `--schedules-only`, `--triggers-only` and `--copy-jobs-only`
-  write no pipeline and are not affected.
+  choice, refused nothing within the last hour (`record.dry_run_ok`). Since 2026-12-03 the `--schedules` and `--copy-jobs` choice (API:
+  `schedules`, `copy_jobs`) must be the same as the dry run's too, so a real deploy never creates something its preview did not list.
+  `--schedules-only`, `--triggers-only` and `--copy-jobs-only` write no pipeline and are not affected.
 - **Ordering.** Child pipelines deploy first so each `ExecutePipeline` parent gets the real item id.
 - **Placeholders.** Workspace item ids (notebook, dataflow, Spark job) stay unbound after conversion. Deploy refuses unbound placeholders unless `--allow-unbound`. It always refuses a pipeline that still holds a Fail activity the converter put where it could not convert one (error code `ADF2FABRIC_...`, at any depth): such a pipeline deploys cleanly and then stops every run there (`fabric_deploy.tool_fail_placeholders`, 2026-11-26). A Fail activity authored in ADF is deployed as it is.
 - **Same-name pipelines this project did not deploy (2026-11-27).** Deploy updates a pipeline of the same name in place. One this project deployed to the workspace before (its deploy record, `record.deployed_here`) is always updated. Any other (made by hand in Fabric, or by another project) is refused and named, by the dry run and the real deploy alike, until a person confirms overwriting it: UI Deploy option *Overwrite pipelines this project did not deploy*, CLI `--overwrite-existing`, API `allow_overwrite: true` (a real deploy with it needs `migration:execute`, and a dry run with the same choice). The check is skipped only when the approved brief answers `target.existing` with *Update it from ADF* for a workspace it does not call production (`brief_record.overwrite_check`; no approved brief = check). A parent whose child is refused this way is refused too. Checked live with read-only dry runs on 27 Nov.
@@ -17,6 +18,14 @@ Code: `src/adf2fabric/agent/deployment/fabric_deploy.py` (pipelines, schedules) 
 - **Schedules.** `--schedules` creates Fabric Job Scheduler schedules from converted triggers. They are created disabled and never duplicated: an existing schedule counts as the same when every field the tool sets has the same
 value, read the way Fabric echoes it back (fractional seconds, a trailing `Z` and letter case ignored, fields Fabric adds ignored), and a
 schedule created earlier in the same run counts too. `--schedules-only` creates them for pipelines that are already in the workspace, without creating or overwriting any pipeline. Fabric requires an `endDateTime` (verified live 2026-10-16); when the ADF trigger has none, ten years out is used and the report says so.
+- **Schedules and Copy jobs from the UI / API (2026-12-03).** The deploy stages take `schedules` and `copy_jobs`. `schedules` left out follows
+  the approved brief (`pipelines.triggers`: *Recreate them switched off* = on; no approved brief = off); the UI always sends the person's
+  choice, which starts from the brief (no brief: on, the Consult recommendation). After the pipelines, the dry run lists and the real
+  deploy creates the schedules of the pipelines it created or updated, **always switched off** (only the CLI's `--enable-schedules` can
+  create them on), and every generated Copy job, with the same rules as the CLI (one implementation, `extras.py`). A Copy job the
+  converter could not generate is listed as `manual` and never sent. A failure here is a warning beside the pipelines' results; it
+  never undoes them. The view has `schedules`, `copy_jobs` and `copy_job_steps`, with no item or schedule ids. Before this the UI's
+  Deploy created pipelines only, so the brief's *Recreate them switched off* did nothing for someone using the UI.
 - **Compute.** `compute-deploy` creates custom Spark pools and environments and publishes them.
 - **The deploy record.** Every deploy, from the CLI or the API stage, writes `deployment/deployment-record.json`: the last dry run (workspace, pipelines, refused count) and, for a real deploy, each pipeline's last action and the workspace it went to (and, when it failed or was refused, what was said, redacted, so
 `diagnose` can explain it; see [troubleshooting.md](troubleshooting.md)). The Report, the inventory, the waves and the UI's Deploy step read it, and count a pipeline as deployed **only for the workspace it was deployed to**: choosing another workspace shows it as converted, with the reason "deployed to another Fabric workspace". (Before 2026-11-04 the CLI did not write this record and the views ignored the chosen workspace, so a CLI deploy to a new workspace showed as not deployed while the old workspace still showed as deployed.)

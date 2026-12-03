@@ -36,10 +36,11 @@ def _write(project_dir: Path, data: dict[str, Any]) -> None:
 
 
 def note_dry_run(project_dir: Path, workspace: str, pipelines: Iterable[str], failed: int, now: Optional[float] = None,
-                 allow_unbound: bool = False, allow_overwrite: bool = False) -> None:
+                 allow_unbound: bool = False, allow_overwrite: bool = False, schedules: bool = False, copy_jobs: bool = False) -> None:
     data = load(project_dir)
     data["last_dry_run"] = {"at": now or time.time(), "workspace": workspace, "pipelines": sorted(set(pipelines)), "refused": failed,
-                            "allow_unbound": bool(allow_unbound), "allow_overwrite": bool(allow_overwrite)}
+                            "allow_unbound": bool(allow_unbound), "allow_overwrite": bool(allow_overwrite),
+                            "schedules": bool(schedules), "copy_jobs": bool(copy_jobs)}
     _write(project_dir, data)
 
 
@@ -66,18 +67,20 @@ def note_apply(project_dir: Path, workspace: str, results: Iterable[Any], now: O
 
 
 def dry_run_ok(project_dir: Path, workspace: str, pipelines: Iterable[str], max_age: float = 3600.0, now: Optional[float] = None,
-               allow_unbound: bool = False, allow_overwrite: bool = False) -> bool:
+               allow_unbound: bool = False, allow_overwrite: bool = False, schedules: bool = False, copy_jobs: bool = False) -> bool:
     """True when a dry run of (at least) these pipelines in this workspace finished, with nothing refused, within ``max_age`` seconds.
 
     A dry run that allowed unbound connections (or overwriting pipelines this project did not deploy) does not vouch for a real deploy
-    that does not: that one would refuse what the preview let through."""
+    that does not: that one would refuse what the preview let through. Schedules and Copy jobs (2026-12-03) must be the same choice
+    as the preview's too: a real deploy never creates something the dry run did not list."""
     last = load(project_dir).get("last_dry_run") or {}
     if not last or last.get("workspace") != workspace or last.get("refused"):
         return False
     if last.get("allow_unbound") and not allow_unbound:
         return False
-    if bool(last.get("allow_overwrite")) != bool(allow_overwrite):  # the preview must have shown exactly what this deploy will do
-        return False
+    for k, v in (("allow_overwrite", allow_overwrite), ("schedules", schedules), ("copy_jobs", copy_jobs)):
+        if bool(last.get(k)) != bool(v):  # the preview must have shown exactly what this deploy will do
+            return False
     if (now or time.time()) - float(last.get("at", 0)) > max_age:
         return False
     return {p.lower() for p in pipelines} <= {p.lower() for p in last.get("pipelines", [])}

@@ -1313,6 +1313,11 @@ def create_app(settings: Optional[Settings] = None, live: Optional[Container] = 
             raise HTTPException(422, "lakehouse and apply_reconstruction apply to the convert stage only.")
         if body.allow_overwrite and stage not in ("deploy_dry_run", "deploy_apply"):
             raise HTTPException(422, "allow_overwrite applies to the deploy stages only.")
+        if (body.schedules is not None or body.copy_jobs) and stage not in ("deploy_dry_run", "deploy_apply"):
+            raise HTTPException(422, "schedules and copy_jobs apply to the deploy stages only.")
+        if stage in ("deploy_dry_run", "deploy_apply") and body.schedules is None:  # not chosen: what the approved brief agreed
+            agreed = brief_record.approved_settings(ctx.c.store, slug, ctx.session.destination)
+            body = body.model_copy(update={"schedules": bool(agreed and agreed.get("schedules"))})
         if stage == "verify":  # ADF run history is read with the project's own factory: that subscription must be one this caller may use
             from adf2fabric.agent.deployment.verify import Factory
 
@@ -1339,10 +1344,10 @@ def create_app(settings: Optional[Settings] = None, live: Optional[Container] = 
             conv = ctx.c.store.load_conversion(slug)
             wanted = {n.lower() for n in body.pipelines}
             names = [p.fabric_pipeline_name for p in conv.pipelines if not wanted or p.source_pipeline.lower() in wanted]
-            if not names:
+            if not names and not (body.copy_jobs and conv.copy_jobs):  # a project of change data capture alone deploys its Copy jobs
                 raise HTTPException(409, "None of the chosen pipelines is converted.")
             if not deploy_record.dry_run_ok(ctx.c.store.project_dir(slug), ws or "", names, allow_unbound=body.allow_unbound,
-                                            allow_overwrite=body.allow_overwrite):
+                                            allow_overwrite=body.allow_overwrite, schedules=bool(body.schedules), copy_jobs=body.copy_jobs):
                 raise HTTPException(409, "Run a dry run of exactly these pipelines first, with the same options (it must finish with nothing refused, within the last hour).")
             from adf2fabric.agent.workloads import lifecycle as wl
 
@@ -1382,7 +1387,8 @@ def create_app(settings: Optional[Settings] = None, live: Optional[Container] = 
                 opts["by"] = ctx.principal.id  # who accepts any generated notebook the deploy creates: never taken from the request
             if body.run:  # after the replay check: a repeated submission starts nothing and is not a new request
                 ctx.audit("verify.run", "requested", resource="project", resource_id=slug, workspace=ws, pipelines=len(body.pipelines))
-            ctx.audit(f"stage.{stage}", "requested", resource="project", resource_id=slug, workspace=ws or "")
+            extra = ({"schedules": bool(body.schedules), "copy_jobs": body.copy_jobs} if stage in ("deploy_dry_run", "deploy_apply") else {})
+            ctx.audit(f"stage.{stage}", "requested", resource="project", resource_id=slug, workspace=ws or "", **extra)
             job = ctx.c.jobs.submit(stage, slug, lambda log: run_stage(ctx.c, ctx.session, slug, stage, log, opts),
                                     org=ctx.principal.org, owner=ctx.principal.id).public()
             return _idem_remember(key, job, sig)

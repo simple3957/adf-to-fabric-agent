@@ -140,6 +140,8 @@ class StageBody(_In):
     with_children: bool = False
     allow_unbound: bool = False
     allow_overwrite: bool = False  # deploy: overwrite same-name pipelines this project did not deploy (when the brief asks for a check)
+    schedules: Optional[bool] = None  # deploy: also the schedules generated from ADF triggers, always created disabled; None = follow the brief
+    copy_jobs: bool = False  # deploy: also the Copy jobs generated from ADF change data capture resources (never modified once they exist)
     confirm: bool = False  # required by stages that change the target (deploy_apply)
     validate_stages: list[str] = Field(default_factory=list, max_length=4)  # validate stage: static | api | deployment | runtime
     lakehouse: Optional[str] = Field(default=None, max_length=256)  # convert: repoint ADLS datasets to this lakehouse; "" = keep connections; None = follow the brief
