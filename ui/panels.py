@@ -317,12 +317,21 @@ def connect(api: ApiClient, pid: str, cards: list[dict] | None, workspace_id: st
     elif (settings or {}).get("cross_tenant"):
         st.info("Source data and Fabric are in different tenants, so a workspace identity or Entra sign-in cannot reach the other side. "
                 "Use a service principal or a key (or Key Vault) below.")
+    # Only the linked services that need a connection are listed (2026-12-04, the user's rule: show only what needs a decision); the
+    # others are named once, closed, with what replaced them
+    unneeded = [c for c in cards if c["state"] == "not_needed"]
+    cards = [c for c in cards if c["state"] != "not_needed"]
+    if unneeded:
+        with st.expander(f"{len(unneeded)} linked service(s) need no Fabric connection"):
+            st.dataframe([{"Linked service": c["name"], "Why": _what_happens(c)} for c in unneeded], hide_index=True)
+    if not cards:
+        st.success("No linked service needs a Fabric connection.")
+        _pipeline_connection(api, pid)
+        return
     ready = sum(1 for c in cards if c["state"] in READY)
     problems = sum(1 for c in cards if c["state"] in PROBLEM)
-    unused = sum(1 for c in cards if c["state"] == "not_needed")
     auto = sum(1 for c in cards if c.get("planned"))
-    st.markdown(f"**{len(cards)} linked services** · {len(cards) - unused} need a Fabric connection"
-                + (f" · {unused} not needed (the tool creates what replaced them)" if unused else "")
+    st.markdown(f"**{len(cards)} linked service(s) need a Fabric connection**"
                 + (f" · {auto} set up by the tool" if auto else "")
                 + (f" · {problems} need attention" if problems else "")
                 + (f" · {len(cards) - ready - problems} need you" if len(cards) - ready - problems else ""))
@@ -343,8 +352,7 @@ def connect(api: ApiClient, pid: str, cards: list[dict] | None, workspace_id: st
     picked = event.selection.rows
     todo = [i for i, c in enumerate(cards) if c["state"] not in READY]
     first_open = next((i for i in todo if cards[i]["state"] != "manual_action_required"), todo[0] if todo else None)  # start where something can be done
-    needed = next((i for i, c in enumerate(cards) if c["state"] != "not_needed"), 0)  # open on one that matters, not on a "not needed" one
-    card = cards[picked[0] if picked else (first_open if first_open is not None else needed)]
+    card = cards[picked[0] if picked else (first_open if first_open is not None else 0)]
     if not picked:
         st.caption("Showing the first one still to do. Select a row above to set up another." if first_open is not None
                    else "Every linked service is set. Select a row above to change one.")

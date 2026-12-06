@@ -75,8 +75,11 @@ Fabric UI, deploy then used the library, and all eight Fabric values equal the A
 
 ## Known issues
 
-- Open (2026-11-27): the local evidence for `PL_HDI_Spark_Test` (`projects/hdi-spark-test/verification/`) still records the failed run of
-  2026-11-17; the run that completed after the activity-type fix (2026-11-19) has no evidence file yet. A re-run through the pipeline is due.
+- Closed (2026-12-04): `PL_HDI_Spark_Test` was run through the converted pipeline again, in the rebuilt free-trial factory
+  (`zz-adf2fabric-trial`, workspace `adf-fabric-test1`, storage in another tenant read through a OneLake shortcut). The pipeline
+  Completed, and its output equals the independent expected result (9 of 9 rows, same SHA-256). The evidence is in
+  `projects/zz-adf2fabric-trial/verification/hdinsight/`. There is still no real HDInsight run to compare with: a free trial's 4 vCPU
+  cannot hold a cluster.
 - Partly closed (2026-12-03): the Databricks Job tests of 2026-11-13 now have an evidence folder in project `adf2fabricv1` (`verification/databricks-job/`): both Fabric runs and every activity succeeded, and the parameters, task order and libraries equal the Databricks jobs, read back from Fabric. The row-for-row output comparison with Databricks was not kept and cannot be repeated while the factory's subscription is out of credits (its storage account is disabled).
 - Open: `tests/test_live.py` defaults to project `adf2fabricv1-ui-check`, which exists on one machine only; elsewhere set
   `ADF2FABRIC_LIVE_PROJECT`.

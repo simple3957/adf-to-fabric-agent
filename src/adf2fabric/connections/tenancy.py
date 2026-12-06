@@ -176,8 +176,9 @@ def read(store: Any, pid: str, provider: Any, fabric_tenant: Optional[str], *, p
         url = f"{ARM_ENDPOINT}/providers/Microsoft.ResourceGraph/resources?api-version={GRAPH_API_VERSION}"
         by_name: dict[tuple[str, str], str] = {}
         for tenant, sids in sorted(searchable.items()):  # a token is per tenant; only its own subscriptions are searched
-            try:
-                data = post(url, provider.token(tenant=tenant), {"query": query, "subscriptions": sorted(sids)[:1000],
+            try:  # a token for one of the tenant's own subscriptions: the CLI picks the account that holds it. A token asked by tenant
+                # uses the default account, which has no session in another account's tenant (2026-12-04: the trial storage stayed unknown)
+                data = post(url, provider.token(subscription=sorted(sids)[0]), {"query": query, "subscriptions": sorted(sids)[:1000],
                                                                  "options": {"resultFormat": "objectArray"}})
             except Exception as exc:  # noqa: BLE001 - one tenant that cannot be read hides nothing else; it is said
                 why = getattr(getattr(exc, "response", None), "status_code", None)

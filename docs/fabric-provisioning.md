@@ -26,7 +26,8 @@ discovery command create nothing.
 ## What is required, from what
 
 Only what the migration needs: a Spark pool and Environment per compute-plan proposal (none when the project has no Spark
-compute); a notebook / Spark job definition per generated workload; a Fabric connection per linked service the dependency
+compute; an Environment that would carry nothing, with no sized pool, no Spark settings and no libraries, is a note instead of a
+step that could only be blocked: that work runs on the Starter Pool until the source compute is sized, 2026-12-04); a notebook / Spark job definition per generated workload; a Fabric connection per linked service the dependency
 inventory marks `needs_connection` and a converted activity still uses (`connections/needs.py`; one whose activities became
 notebooks or a Spark job definition gets none, 2026-11-17); a lakehouse when workloads need one, with the OneLake shortcuts the generated notebooks read
 storage through; and whatever you ask for explicitly (capacity, workspace, identity, role assignments, warehouses).

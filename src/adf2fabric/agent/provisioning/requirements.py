@@ -180,6 +180,13 @@ def build_requirements(spec: TargetSpec, inputs: Inputs) -> tuple[list[Requireme
         for e in c.environments:
             pool = env_pool.get(e.name)
             pp = next((p for p in c.pools if p.name == pool), None)
+            if pp is None and not e.spark_properties and not e.libraries:
+                # nothing to carry: no sized pool, no Spark settings, no libraries. It would equal the workspace's default compute,
+                # and an environment is created with its pool, so it would only ever be a blocked step (2026-12-04)
+                notes.append(f"Environment '{e.name}' is not planned: it would carry nothing (no sized Spark pool, no Spark settings, no "
+                             f"libraries) for {', '.join(e.replaces) or 'its source compute'}, so that work runs on the workspace's default "
+                             "compute (Starter Pool) until the source compute is sized.")
+                continue
             used_by = sorted({t.pipeline + "/" + t.activity for t in c.targets if t.environment == e.name})
             add(T.environment, e.name, "Runtime, Spark properties and libraries for the migrated compute.", used_by,
                 {"runtime_version": e.runtime_version, "pool_name": pool, "libraries": list(e.libraries),

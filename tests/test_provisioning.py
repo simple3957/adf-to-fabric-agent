@@ -87,6 +87,29 @@ def test_spark_kept_on_its_source_compute_plans_no_pool_or_environment(project):
     assert {T.workspace, T.capacity_assignment, T.lakehouse} <= {r.type for r in reqs}  # everything else is still planned
 
 
+def test_an_environment_that_would_carry_nothing_is_a_note_not_a_blocked_step(tmp_path):
+    """A Databricks cluster the tool cannot read (2026-12-04: its workspace was in a disabled subscription) has no size, so its
+    environment had no pool, no Spark settings and no libraries, and was always a blocked step. Now it is a note; once the cluster is
+    sized, the pool and the environment are planned again."""
+    from adf2fabric.agent.conversion.compute_plan import load_sources
+    from tests.conversion_support import pipe
+    from tests.test_compute_plan import dbx_activity, dbx_ls, plan_for
+
+    unsized = plan_for([pipe(dbx_activity())], [dbx_ls(existingClusterId="c-1")])
+    (env,) = unsized.environments
+    assert env.pool is None and not env.spark_properties and not env.libraries
+    reqs, notes = rq.build_requirements(spec(), rq.Inputs(unsized, None, None))
+    assert not {r.type for r in reqs} & {T.spark_pool, T.environment}
+    assert any(f"Environment '{env.name}' is not planned" in n and "Starter Pool" in n for n in notes)
+
+    f = tmp_path / "sources.json"
+    f.write_text(json.dumps({"databricks_clusters": {"c-1": {"node_type_id": "Standard_DS4_v2", "num_workers": 2,
+                                                              "spark_version": "15.4.x-scala2.12"}}}), encoding="utf-8")
+    sized = plan_for([pipe(dbx_activity())], [dbx_ls(existingClusterId="c-1")], sources=load_sources(str(f)))
+    reqs, _ = rq.build_requirements(spec(), rq.Inputs(sized, None, None))
+    assert {T.spark_pool, T.environment} <= {r.type for r in reqs}
+
+
 def test_capacity_estimate_follows_the_documented_ratio():
     assert rq.sku_units("F64") == 64 and rq.sku_units("FTL64") is None and rq.sku_units("P1") is None
     assert rq.recommended_sku(12) == "F16" and rq.recommended_sku(0.5) == "F2" and rq.recommended_sku(5000) == "F2048"
