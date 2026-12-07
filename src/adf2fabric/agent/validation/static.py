@@ -48,6 +48,7 @@ class Inputs:
     source_dir: Optional[Path] = None
     assisted: list[str] = field(default_factory=list)  # pipelines validated against an accepted model-assisted edit of their source
     bound_workspace: Optional[str] = None  # the workspace the saved bindings (resolutions) were made for
+    project_dir: Optional[Path] = None  # the generated notebooks / Spark job definitions and the recorded changes are read from here
 
 
 @dataclass
@@ -688,10 +689,24 @@ def connections_and_secrets(inp: Inputs, c: Collector) -> None:
         # A mapping data flow is translated to a Fabric notebook by fixed rules (agent/workloads/dataflow.py; live-proven 2026-11-17). Whether
         # the notebook does what the data flow did cannot be read from files: only a recorded run proves it (2026-11-27: the note said
         # "scaffolded, not converted", which stopped being true on 2026-11-15).
-        c.comp(f"dataflow:{f.name}", "dataflow", S.unverified,
-               note="translated to a Fabric notebook by fixed rules (Spark workloads); a static check cannot prove it equal, only a recorded run can")
+        status, note = dataflow_component(f.name, inp.workloads)
+        c.comp(f"dataflow:{f.name}", "dataflow", status, note=note)
     c.add("connections_secrets.identity", K.connections_secrets, R.NOT_RUN, "Identity (workspace identity, service principal) usage of connections is not stored in generated files; the API stage reads connection credential types.",
           required=False)
+
+
+def dataflow_component(name: str, workloads: Optional[WorkloadManifest]) -> tuple[S, str]:
+    """(status, note) of an ADF mapping data flow in the inventory (2026-12-07: it said "unverified" even when its notebook was generated).
+
+    A data flow with a generated notebook that a pipeline runs IS converted: ``transformed``, as a dataset inlined into its activities is.
+    That the notebook gives the same rows is proven by the runtime check of the pipeline that runs it, a required check of its own, so this
+    does not let a pipeline that never ran pass. Without such a notebook it is ``unverified`` and the note says it is not converted yet."""
+    entry = next((w for w in (workloads.workloads if workloads else []) if w.kind.value == "adf_dataflow" and w.source_item.lower() == name.lower()), None)
+    if entry is not None and entry.artifact.kind == "fabric_notebook" and entry.generation.status.startswith("generated") and entry.used_by:
+        runs = ", ".join(sorted({u.split("/", 1)[0] for u in entry.used_by}))
+        return S.transformed, (f"converted to the Fabric notebook '{entry.artifact.display_name or entry.name}' by fixed rules, run by {runs}; "
+                               "that it gives the same rows is shown by that pipeline's run in Fabric, compared with ADF (runtime stage)")
+    return S.unverified, "not converted yet: no Fabric notebook was generated for this data flow that a pipeline runs (Convert: Translate the code)"
 
 
 def _ds_ls(data: dict) -> Optional[str]:

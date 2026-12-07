@@ -17,7 +17,7 @@ checks are marked and never decide a stage or the overall status.
 |---|---|---|---|
 | static | files only | the generated files are consistent with the source and the documented schema | that Fabric accepts them, or that they run |
 | api | `--workspace-id` + read access | the target answers; the workspace is readable and on a capacity; bound connection and item ids exist | that they work |
-| deployment | same | each pipeline is deployed and its definition, read back with `getDefinition`, equals the generated file (what deployment itself substitutes is applied first); schedules are present | behaviour |
+| deployment | same | each pipeline is deployed and its definition, read back with `getDefinition`, equals the generated file (what deployment itself substitutes is applied first); schedules are present; each generated notebook and Spark job definition the tool deployed equals what it sent, or a person recorded why it was changed (below) | behaviour |
 | runtime | `--runtime` and a recorded run | a real run completed and matched its baseline (status, copy counts, lookup results) | anything about pipelines never run |
 
 A Fabric run that **fails** is compared with ADF's own failed run around the same time. When ADF failed at the same activity with the same message
@@ -58,6 +58,12 @@ Stable ids: `pipeline:P`, `pipeline:P/activity:A`, `dataset:D`, `linked_service:
 difference), **missing**, **extra** (for example a stale generated pipeline whose source was removed), **unverified**,
 **not_applicable**. Diffs are flattened and sorted (key order is not a difference) and redacted by key name and by value shape.
 
+A mapping data flow (`dataflow:F`) with a generated Fabric notebook that a pipeline runs is **transformed**: "converted to the Fabric notebook
+'F' by fixed rules, run by <pipeline>". Until 2026-12-07 it said **unverified** even then, which read as if nothing had been converted. That the
+notebook gives the same rows is not a static question: it is shown by the runtime check of the pipeline that runs it, which is a required
+check of its own, so a pipeline that never ran still keeps the verdict from `MIGRATION_VERIFIED`. A data flow without such a notebook stays
+**unverified**, and the note says "not converted yet" (`static.dataflow_component`).
+
 ## A pipeline with no run to compare with (`output-check`)
 
 `verify` compares a Fabric run with an earlier ADF (or Fabric) run. If the factory never ran the pipeline, or ran it on other data, the verdict is `no_baseline` and the runtime check is BLOCKED. `adf2fabric output-check --project P --pipeline NAME --source <abfss URL> --target <abfss URL>` reads the source data and what Fabric wrote (CSV with a header, or Parquet; one file or a folder; ADLS Gen2 or OneLake) and compares the row count, the column names and a content hash that ignores row, column and file order. It is read-only; the record `verification/output-checks.json` keeps counts and hashes, never a value. A check with the same pipeline
@@ -67,6 +73,35 @@ and name replaces the earlier one, and the record is written under a lock, so tw
 - `matches`: same rows, columns and content. `counts_match`: same count and columns but a different hash (a value changed, or a number or date was written in another type): look at a sample; it does not vouch. `differs`: rows or columns differ.
 - The runtime check of a `no_baseline` pipeline passes only if its run completed and every output check of that pipeline is `matches` and was made after that run. The message says there was no earlier run and that only the checked outputs are covered. It never turns a `differs` or failed run into a pass.
 - Limits: you give the source and target locations (paths built from parameters or run ids are not worked out for you); no API route or UI step yet; a source in another tenant needs a login that can read it; it does not see Excel, JSON, SQL tables or Delta tables.
+
+## A deployed notebook or Spark job definition changed in Fabric (`change-note`, 2026-12-07)
+
+Until 2026-12-07 validation only checked that a generated notebook or Spark job definition **existed** (`deployment.item_present`); a person
+could change it in Fabric and nothing said so. Now `deployment.item_definition_matches` reads each one the tool deployed back with
+`getDefinition` and compares it with what Deploy sent:
+
+* a **notebook**: its code cells, in order, and the Fabric Environment attached to it. It is compared with this workspace's copy when Deploy
+  made one (OneLake paths pointed at this workspace's lakehouse). Markdown and the metadata Fabric adds are not compared.
+* a **Spark job definition**: the fields the tool writes (`executableFile`, `commandLineArguments` argument by argument, lakehouse, libraries,
+  language, environment). The message shows the part where an argument changed, for example
+  `commandLineArguments, argument 2: ...park-test/output/sales_summary -> ...park-test/output/sales_summary_run2`.
+
+What validation says:
+
+| The item in Fabric | Check | Verdict |
+|---|---|---|
+| equals what was sent | PASS | |
+| changed, **no reason recorded** | FAIL, required: "nobody has recorded who changed it or why"; component `altered` | blocks `MIGRATION_VERIFIED` |
+| changed, a reason recorded for **exactly this definition** | FAIL, not required: "Explained by <who> on <date>: <why>"; component `transformed` | stays in the report; does not block |
+| changed **again** after the reason | FAIL, required: "changed in Fabric again after the reason <who> recorded on <date>" | blocks until a new reason |
+
+A reason is recorded with `adf2fabric change-note --project P --workspace-id W --item NAME --by "<name>" --reason "<why>"`, with
+`POST /projects/{id}/validation/change-notes` (`provision:approve`, `confirm: true`, under the signed-in person's name, audited as
+`validation.change_note`), or on the Validate step ("Record why it was changed"). It reads the item now and stores who, why, when and
+what differs in `validation/recorded-changes.json`. It is tied to a SHA-256 of the item's compared content, so any later change needs a
+new reason. A name, a reason of at least 10 characters (at most 500) and a real difference are required. The CLI reads the workspace back
+again right after recording. Environments' library lists are not compared yet: their presence and publish state are
+(`deployment.environment_present`).
 
 ## Overall status
 
@@ -87,7 +122,9 @@ record, and the reason says to deploy to read it back. The verdict is decided ov
 `tests/test_migration_validation.py`: a cleanly converted baseline validates statically; mutation tests edit the generated files
 (drop an activity or expression or parameter, change a dependency, loop setting or schedule, inject a secret, unbind a connection,
 swap in a placeholder) and assert the right check turns FAIL / BLOCKED; the API-stage tests that ran against a fake were removed on 2026-11-11 and replaced by real read-only calls (`tests/test_live.py`); runtime evidence cases;
-overall-status rules. Opt-in live, read-only: `ADF2FABRIC_LIVE_VALIDATION=1 ADF2FABRIC_LIVE_PROJECT=<id> ADF2FABRIC_LIVE_WORKSPACE=<guid>`.
+overall-status rules. `tests/test_validation_changes.py` (2026-12-07): a changed Spark job argument and a changed notebook cell or
+environment are named, Fabric's own additions are not, a reason is tied to the exact deployed definition, a reason needs a name, a sentence
+and a real difference, and an explained change does not block the verdict while an unexplained one does. Opt-in live, read-only: `ADF2FABRIC_LIVE_VALIDATION=1 ADF2FABRIC_LIVE_PROJECT=<id> ADF2FABRIC_LIVE_WORKSPACE=<guid>`.
 
 ## Limits
 

@@ -74,7 +74,8 @@ def load_inputs(store: ProjectStore, pid: str) -> static.Inputs:
         discovery=_optional(lambda: store.load_adf_semantic_discovery(pid)) if store.has_adf_semantic_discovery(pid) else None,
         workloads=_optional(lambda: store.load_workload_manifest(pid)) if store.has_workload_manifest(pid) else None,
         provisioning=_optional(lambda: store.load_provisioning(pid, "verification", ProvVerification)) if store.has_provisioning(pid, "verification") else None,
-        source_dir=store.source_dir(pid), bound_workspace=_optional(lambda: bindings_mod.bound_workspace(store, pid)))
+        source_dir=store.source_dir(pid), bound_workspace=_optional(lambda: bindings_mod.bound_workspace(store, pid)),
+        project_dir=store.project_dir(pid))
 
 
 def _stage_summary(stage: Stage, checks: list[CheckResult]) -> StageSummary:
@@ -219,7 +220,8 @@ def record(store: ProjectStore, pid: str, *, readback: bool = False, fab: Option
         if prev is not None and readback_current(store, pid, prev.scope, workspace) is None:
             checks += [c for c in prev.checks if c.stage.value in READBACK]
             for c in prev.components:  # what only the read-back can say about a pipeline: not deployed, or deployed differently
-                if c.note in ("not deployed", "deployed definition differs from the generated file"):
+                if c.note in ("not deployed", "deployed definition differs from the generated file", "deployed item differs from the generated file",
+                              "deployed item changed in Fabric (explained)"):
                     comps[c.id] = c
             stages |= set(READBACK)
     components = sorted(comps.values(), key=lambda x: x.id)

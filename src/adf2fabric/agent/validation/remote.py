@@ -24,7 +24,7 @@ from adf2fabric.agent.deployment import output_check
 from adf2fabric.agent.deployment import record as deploy_record
 from adf2fabric.agent.deployment import verify as verify_mod
 from adf2fabric.agent.provisioning.transport import FabricGateway, ProvisionError
-from adf2fabric.agent.validation import views
+from adf2fabric.agent.validation import changes, views
 from adf2fabric.agent.validation.diffing import diff
 from adf2fabric.agent.validation.static import Collector, Inputs, _connection_values, _lakehouse_artifacts
 from adf2fabric.project import bindings as bindings_mod
@@ -189,7 +189,85 @@ def _get_definition(fab: FabricGateway, workspace: str, item_id: str) -> Optiona
     raise ProvisionError("The definition has no pipeline-content.json part.")
 
 
+ITEM_KINDS = {"fabric_notebook": ("notebook", "notebooks", "ipynb", "notebook-content.ipynb"),
+              "fabric_spark_job_definition": ("sparkjob", "sparkJobDefinitions", "SparkJobDefinitionV1", "SparkJobDefinitionV1.json")}
+
+
+def _item_part(fab: FabricGateway, workspace: str, collection: str, item_id: str, fmt: str, part_path: str) -> dict:
+    r = fab.request("POST", f"workspaces/{workspace}/{collection}/{item_id}/getDefinition?format={fmt}", None, ambiguous_retry=False)
+    if r.status == 202:
+        fab.wait_operation(r, "Reading the item definition")
+        op = r.headers.get("x-ms-operation-id") or r.headers.get("location", "").rstrip("/").rsplit("/", 1)[-1]
+        r = fab.request("GET", f"operations/{op}/result")
+    if r.status != 200:
+        raise ProvisionError(f"Reading the definition failed (HTTP {r.status}).", r.status)
+    for part in ((r.body or {}).get("definition") or {}).get("parts", []):
+        if part.get("path") == part_path:
+            return json.loads(base64.b64decode(part["payload"]).decode("utf-8"))
+    raise ProvisionError(f"The definition has no {part_path} part.")
+
+
+def live_definition(fab: FabricGateway, workspace: str, w: Any, item_id: str) -> dict:
+    """The definition Fabric holds for a notebook (the ipynb) or a Spark job definition (its properties): one read-only getDefinition."""
+    _kind, collection, fmt, part = ITEM_KINDS[w.artifact.kind]
+    return _item_part(fab, workspace, collection, item_id, fmt, part)
+
+
+def read_item(fab: FabricGateway, workspace: str, w: Any, project_dir: Path, item_id: Optional[str] = None) -> tuple[str, str, dict, dict]:
+    """(kind, name, generated, deployed) for a generated notebook or Spark job definition deployed in ``workspace``, both in the form
+    ``changes`` compares (read-only: one getDefinition). ``item_id``: the id found in Fabric; without it, the id the project recorded."""
+    kind = ITEM_KINDS[w.artifact.kind][0]
+    item_id = item_id or (w.artifact.fabric_item_ids or {}).get(workspace.lower())
+    if not item_id:
+        raise ProvisionError(f"'{w.artifact.display_name or w.name}' was not deployed to this workspace by the tool.")
+    live = live_definition(fab, workspace, w, item_id)
+    if kind == "notebook":
+        return kind, w.artifact.display_name or w.name, changes.notebook_comparable(changes.generated_notebook(project_dir, str(w.artifact.file), workspace)), \
+            changes.notebook_comparable(live)
+    return kind, w.artifact.display_name or w.name, changes.sjd_comparable(changes.generated_sjd(project_dir, str(w.artifact.definition_file), workspace)), \
+        changes.sjd_comparable(live)
+
+
+def _deployed_items(inp: Inputs, c: Collector, fab: FabricGateway, workspace: str) -> None:
+    """Each generated notebook / Spark job definition the tool deployed here, read back and compared with what it sent (2026-12-07). A change
+    made in Fabric afterwards is a required failure until a person records who made it and why; then it is an explained difference."""
+    if inp.workloads is None or inp.project_dir is None:
+        return
+    for w in inp.workloads.workloads:
+        if w.artifact.kind not in ITEM_KINDS or not (w.artifact.fabric_item_ids or {}).get(workspace.lower()):
+            continue
+        name = w.artifact.display_name or w.name
+        comp = f"{ITEM_KINDS[w.artifact.kind][0]}:{name}"
+        try:
+            kind, name, expected, live = read_item(fab, workspace, w, inp.project_dir)
+        except (ProvisionError, OSError, ValueError, changes.ChangeNoteError) as exc:
+            c.add("deployment.item_definition_matches", K.deployment, R.BLOCKED, f"The deployed definition of '{name}' could not be compared: {exc}",
+                  stage=Stage.deployment, component=comp, remediation="Grant read access to the item, or deploy it again.")
+            continue
+        d = changes.differences(expected, live)
+        if not d:
+            c.add("deployment.item_definition_matches", K.deployment, R.PASS, f"'{name}' in Fabric equals what the tool generated (read back).",
+                  stage=Stage.deployment, component=comp)
+            continue
+        note, earlier = changes.find(inp.project_dir, workspace, kind, name, changes.fingerprint(live))
+        if note:
+            c.add("deployment.item_definition_matches", K.deployment, R.FAIL,
+                  f"'{name}' was changed in Fabric after deploy. Explained by {note['by']} on {note['at'][:10]}: {note['reason']}",
+                  stage=Stage.deployment, component=comp, evidence=d, required=False,
+                  remediation="Explained: it does not block the verdict. Deploy the generated item again to undo it, or regenerate from the change.")
+            c.comp(comp, kind, S.transformed, diff_=d, note="deployed item changed in Fabric (explained)")
+            continue
+        cmd = f"adf2fabric change-note --project {inp.project_id} --workspace-id {workspace} --item {name} --by \"<name>\" --reason \"<why>\""
+        c.add("deployment.item_definition_matches", K.deployment, R.FAIL,
+              (f"'{name}' was changed in Fabric again after the reason {earlier['by']} recorded on {earlier['at'][:10]} ({earlier['reason']})."
+               if earlier else f"'{name}' in Fabric differs from what the tool generated, and nobody has recorded who changed it or why."),
+              stage=Stage.deployment, component=comp, evidence=d,
+              remediation=f"Record who changed it and why (Validate step: 'Record why it was changed', or `{cmd}`), or deploy the generated item again.")
+        c.comp(comp, kind, S.altered, diff_=d, note="deployed item differs from the generated file")
+
+
 def _deployed(inp: Inputs, c: Collector, fab: FabricGateway, workspace: str, pipes: dict[str, str]) -> None:
+    _deployed_items(inp, c, fab, workspace)
     for low, tp in sorted(inp.paired.items()):
         comp = f"pipeline:{tp.name}"
         if tp.content is None:
