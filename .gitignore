@@ -17,3 +17,12 @@ dist/
 # client data. Keep the folder tracked but ignore its contents.
 projects/*
 !projects/.gitkeep
+
+# Local-only files, never committed (the user's rule): editor settings, personal skill config, documents made for people
+.vscode/
+skills/config/
+docs/*.docx
+docs/*.pdf
+!docs/ADF-to-Fabric-Status-Report.pdf
+docs/accelerator-overview.adoc
+docs/ss/
