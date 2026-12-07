@@ -734,6 +734,7 @@ def build_manifest(store: ProjectStore, project_id: str, opts: Optional[Options]
                     entry.artifact, entry.generation = old.artifact, old.generation  # an assessment does not forget what was generated
                 if entry.artifact.sha256 is not None and entry.artifact.sha256 == old.artifact.sha256:
                     entry.approval, entry.artifact.fabric_item_id, entry.execution = old.approval, old.artifact.fabric_item_id, old.execution
+                    entry.workspace_approvals = dict(old.workspace_approvals)  # per-workspace approvals hold for the same code (2026-12-07)
                     # the item per Fabric workspace too: without it Deploy thinks the notebook is not in the workspace and refuses to replace
                     # the one that is (found 2026-11-18, regenerating the UI-test project)
                     entry.artifact.fabric_item_ids = dict(old.artifact.fabric_item_ids)

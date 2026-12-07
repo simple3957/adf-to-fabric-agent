@@ -76,14 +76,63 @@ Fabric from the generated notebook** for every generated notebook that is not bo
 
 Since 2026-11-10 the UI's **Deploy** also does this for you: approved generated notebooks the chosen workspace lacks are created there first, Convert runs again with their ids, and the pipelines deploy in the same action (the dry run lists them; see [deploy.md](deploy.md)). On the Deploy step, **Bind** is pre-filled only with an id from the workspace being deployed to: another workspace's notebook id is never offered (found live: Bind in a second workspace was pre-filled with the first one's notebook and could only be refused).
 
-## One notebook per workspace
+## One copy per workspace (notebooks and Spark job definitions)
 
-A generated notebook's storage paths name a workspace and a lakehouse by id (`abfss://<workspace>@onelake.dfs.fabric.microsoft.com/<lakehouse>/Files/<shortcut>/...`).
-Creating or checking it in another workspace uses a copy whose OneLake paths point at that workspace's lakehouse of the same name (the
-storage map's), written to `workloads/artifacts/<name>/workspaces/<workspace>.ipynb`; everything below the lakehouse stays the same,
-because the plan makes the shortcuts with the same names. When that workspace has no such lakehouse yet, Create says so and points to
-Plan target. The id of each workspace's notebook is kept per workspace (`artifact.fabric_item_ids`), so binding or creating it in one
-workspace does not unbind it in another; the generated file itself is never changed.
+A generated notebook's or Spark job definition's storage paths name a workspace and a lakehouse, **by id**
+(`abfss://<ws-guid>@onelake.dfs.fabric.microsoft.com/<lh-guid>/Files/<shortcut>/...`) **or by name**
+(`abfss://<ws-name>@onelake.dfs.fabric.microsoft.com/<lh-name>.Lakehouse/Files/...`), in the `abfss://` or `https://onelake...` form.
+Deploying to a workspace (`agent/workloads/retarget.py`, `lifecycle.workspace_cells` / `workspace_sjd`):
+
+* every lakehouse path that does not name **that** workspace's lakehouse (the storage map's name) is pointed at it by id. What is below the
+  lakehouse stays the same, because the plan makes the shortcuts with the same names. A path naming that lakehouse, by id or by name, is
+  left as written; a warehouse or other non-lakehouse path is never touched.
+* a Spark job definition's main file and arguments are re-pointed the same way, and its default lakehouse becomes that workspace's;
+* the copy is written beside the generated file (`workspaces/<workspace>.ipynb` / `.json`) and is what Deploy sends and validation compares;
+* a workspace without that lakehouse is **refused at the dry run**: "Run Plan target for this workspace first". Code is never sent pointing
+  at another workspace.
+
+Until 2026-12-07 only id-form paths were re-pointed and Spark job definitions never were, and a path naming the right workspace with another
+workspace's lakehouse was kept. Deploying to the workspaces `test_Adf` and `tra` showed it: their copies still read `adf-fabric-test1`'s
+lakehouse, and a Spark job definition generated with a mismatched pair failed with `FileNotFound`. The id of each workspace's item is kept per
+workspace (`artifact.fabric_item_ids`), so binding or creating it in one workspace does not unbind it in another; the generated file itself
+is never changed.
+
+### Approved per workspace (2026-12-07)
+
+Each workspace gets its own copy, so a person approves the code **for each workspace** (`workspace_approvals`, `project.workloads.approved_for`):
+
+* The Deploy step lists every generated notebook, Spark job definition and Environment with its status **for the chosen workspace**
+  ("approved", "pending", or "approved for another workspace"), with **Select all** and **Approve N selected**. The API records the approval
+  for the session's workspace; the CLI takes `workloads-approve --workspace-id`.
+* Deploy creates an item in a workspace only when it is approved for that workspace. An Environment is checked the same way.
+* An approval given before approvals were per workspace, or with no workspace named, still covers the workspaces the item is already in
+  and the first workspace it goes to; any other workspace needs its own. A rejection for one workspace leaves the others alone.
+* Regenerating with the same code keeps the per-workspace approvals; changed code resets them all, as before.
+
+## What is in Fabric now (live view, 2026-12-07)
+
+The Deploy step used to say "bound / not bound" from the project's own records. It now asks Fabric itself (`agent/workloads/live.py`,
+`GET /projects/{id}/workloads/live`): read-only, started by the page without a click, for any workspace the person may use (its own picker; it
+does not change the workspace chosen for Deploy). For each generated notebook, Spark job definition and Environment it reads:
+
+* **In Fabric:** the item exists in that workspace by name and type.
+* **Bound:** the deployed pipeline's activity (read from the pipeline's live definition) points at this item. A placeholder, an item that is not
+  in the workspace, another item (named), a pipeline that is not deployed and an activity that is missing each say so.
+* **Validated:** the item's definition read back equals the copy generated for that workspace (the same comparison as the deployment check);
+  a changed item shows what changed, or who explained it.
+* **Parameters** (notebooks): the names the pipeline passes against the names the notebook declares in its `parameters` cell. Fabric ignores a
+  name the notebook does not declare, so a misnamed one is reported.
+* **Approved** for that workspace (who, when), **made by** ("fixed rules", or "a model option a person chose"), and the pipeline's **latest run**
+  as Fabric lists it. Environments show their publish state and the notebooks they are attached to.
+
+A **next step** names what to do for each item. The page shows two tables, **bound** and **not bound**, and an Environments table.
+
+Reading all items takes about a minute (Fabric's definition calls are slow), so the server keeps the answer for two minutes and refreshes it
+in the background: a call returns the last read with its time and `state: "reading"` while a newer one runs. The panel refreshes itself
+every few seconds. The last read is kept in `validation/live-items.json` (no ids, paths or secrets), so after a restart or a deploy the page
+still shows what was completed and when. Nothing is written to Fabric and no run is started; starting one stays on the Report step.
+Checked live on 2026-12-07 against `adf-fabric-test1` (10 of 10 bound, the one hand-changed Spark job definition shown as changed) and `tra`
+(10 of 10 bound).
 
 ## Binding a notebook that is already deployed
 

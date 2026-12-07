@@ -11,7 +11,7 @@ import pytest
 
 from adf2fabric.agent.deployment import sjd_deploy
 from adf2fabric.agent.deployment.fabric_deploy import DeployError
-from adf2fabric.agent.workloads import analyzer, lifecycle, notebook_format, transform
+from adf2fabric.agent.workloads import analyzer, lifecycle, notebook_format, retarget, transform
 from adf2fabric.agent.workloads.engine import Options, build_manifest
 from adf2fabric.agent.workloads.report import render_report
 from adf2fabric.project.workloads import Classification as K, CodeStatus as C, Severity as S, WorkloadManifest
@@ -570,13 +570,16 @@ def test_a_notebook_copy_for_another_workspace_reads_that_workspaces_lakehouse()
     cells = [{"cell_type": "markdown", "source": [f"abfss://{home}@onelake.dfs.fabric.microsoft.com/{lh_home}/Files/x"]},
              {"cell_type": "code", "source": [f'p = "abfss://{home}@onelake.dfs.fabric.microsoft.com/{lh_home}/Files/migrationcontainer/a"\n',
                                               f'q = "https://onelake.dfs.fabric.microsoft.com/{home}/{lh_home}/Files/b"']}]
-    assert lifecycle.onelake_workspaces(cells) == {home}
-    out = lifecycle.retarget(cells, there, lh_there)
+    assert retarget.references(retarget.code_text(cells)) == [(home, lh_home), (home, lh_home)]
+    out = retarget.cells(cells, retarget.Target(there, "far", lh_there, "migrationcontainer"))
     code = "".join(out[1]["source"])
     assert f"abfss://{there}@onelake.dfs.fabric.microsoft.com/{lh_there}/Files/migrationcontainer/a" in code
     assert f"https://onelake.dfs.fabric.microsoft.com/{there}/{lh_there}/Files/b" in code and home not in code
     assert out[0] == cells[0]  # only code changes
-    assert lifecycle.retarget(cells, home, lh_there) == cells  # its own workspace: unchanged
+    assert retarget.cells(cells, retarget.Target(home, "near", lh_home, "migrationcontainer")) == cells  # its own lakehouse: unchanged
+    # its own workspace but ANOTHER workspace's lakehouse (the pair that made 'file not found' on 2026-12-07): re-pointed, not kept
+    fixed = "".join(retarget.cells(cells, retarget.Target(home, "near", lh_there, "migrationcontainer"))[1]["source"])
+    assert lh_home not in fixed and f"{home}@onelake.dfs.fabric.microsoft.com/{lh_there}/" in fixed
 
 
 # --- Deploy creates the generated notebooks a workspace is missing (2026-11-10) ---------------------------------------------------

@@ -226,6 +226,9 @@ class ApiClient:
         return self._post(f"/projects/{pid}/output-checks", {"pipeline": pipeline, "name": name, "source": source, "target": target,
                                                              "format": fmt}, idempotency_key=idempotency_key)
 
+    def workloads_live(self, pid: str, workspace_id: Optional[str] = None) -> dict:
+        return self._get(f"/projects/{pid}/workloads/live", workspace_id=workspace_id)
+
     def workload_approvals(self, pid: str) -> dict:
         return self._get(f"/projects/{pid}/workloads/approvals")
 
@@ -356,6 +359,12 @@ class ApiClient:
 
     def validation(self, pid: str) -> dict:
         return self._get(f"/projects/{pid}/validation")
+
+    def change_notes(self, pid: str) -> dict:
+        return self._get(f"/projects/{pid}/validation/change-notes")
+
+    def add_change_note(self, pid: str, item: str, reason: str) -> dict:
+        return self._post(f"/projects/{pid}/validation/change-notes", {"item": item, "reason": reason, "confirm": True})
 
     def report(self, pid: str) -> dict:
         return self._get(f"/projects/{pid}/report")

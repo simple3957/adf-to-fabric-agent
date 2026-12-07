@@ -18,6 +18,7 @@ import json
 import re
 import tempfile
 import threading
+import time
 import uuid
 from pathlib import Path
 from typing import Any, Optional
@@ -79,6 +80,8 @@ def create_app(settings: Optional[Settings] = None, live: Optional[Container] = 
     app.state.containers = {"live": live or Container(settings)}  # one container: every call goes to the real services
     app.state.idem_lock = threading.RLock()  # route handlers run on worker threads: check, submit and remember a key as one step
     app.state.idem = {}  # (scoped session key, Idempotency-Key) -> (time, response body): a repeated submission returns the first result
+    app.state.live_reads = {}  # (project, workspace) -> the last live read of the workspace and when (GET /workloads/live)
+    app.state.live_lock = threading.RLock()
     root = app.state.containers["live"].store.projects_root
     sec = security or SecuritySettings(root=root)
     users, audit, limiter = UserStore(root), AuditLog(root), RateLimiter()
@@ -792,18 +795,36 @@ def create_app(settings: Optional[Settings] = None, live: Optional[Container] = 
 
     @app.get("/projects/{pid}/workloads/approvals")
     def workload_approvals(pid: str, ctx: Ctx = Depends(), _: Principal = need(P.reports_view)):
-        """What was generated and waits for (or has) a person's approval: notebooks, Spark job definitions and Environments."""
+        """What was generated and waits for (or has) a person's approval FOR THE CHOSEN WORKSPACE (2026-12-07: each workspace gets its own
+        copy of the code, so it is approved per workspace): notebooks, Spark job definitions and Environments."""
+        from adf2fabric.project.workloads import approved_for
+
         slug = ctx.project(pid)
         if not ctx.c.store.has_workload_manifest(slug):
             return {"items": []}
         m = ctx.c.store.load_workload_manifest(slug)
-        items = [{"ref": w.id, "name": w.artifact.display_name or w.name, "kind": w.artifact.kind.replace("fabric_", "").replace("_", " "),
-                  "source": w.source_item, "status": w.approval.status, "approved_by": w.approval.by}
-                 for w in m.workloads if w.artifact.kind != "none"]
-        items += [{"ref": e.id, "name": e.name, "kind": "environment", "source": f"Databricks job {e.job_id} environment '{e.environment_key}'",
-                   "status": e.approval.status, "approved_by": e.approval.by, "libraries": [f"{lib.spec.rsplit(chr(47), 1)[-1]} ({lib.kind})" for lib in e.libraries][:20]}
-                  for e in m.environments if e.definition_file and not e.problems]
-        return {"items": items}
+        ws = str(ctx.session.destination.get("workspace_id") or "")
+
+        def status(x: Any) -> tuple[str, Optional[str]]:
+            own = x.workspace_approvals.get(ws.lower()) if ws else None
+            if approved_for(x, ws or None):
+                return "approved", (own or x.approval).by
+            if own is not None:
+                return own.status, own.by
+            return ("approved for another workspace" if x.approval.status == "approved" else x.approval.status), None
+
+        items = []
+        for w in m.workloads:
+            if w.artifact.kind != "none":
+                st_, by = status(w)
+                items.append({"ref": w.id, "name": w.artifact.display_name or w.name, "kind": w.artifact.kind.replace("fabric_", "").replace("_", " "),
+                              "source": w.source_item, "status": st_, "approved_by": by})
+        for e in m.environments:
+            if e.definition_file and not e.problems:
+                st_, by = status(e)
+                items.append({"ref": e.id, "name": e.name, "kind": "environment", "source": f"Databricks job {e.job_id} environment '{e.environment_key}'",
+                              "status": st_, "approved_by": by, "libraries": [f"{lib.spec.rsplit(chr(47), 1)[-1]} ({lib.kind})" for lib in e.libraries][:20]})
+        return {"items": items, "workspace_chosen": bool(ws)}
 
     @app.get("/projects/{pid}/workloads/approvals/{ref:path}/code")
     def workload_code(pid: str, ref: str, ctx: Ctx = Depends(), _: Principal = need(P.reports_view)):
@@ -997,12 +1018,69 @@ def create_app(settings: Optional[Settings] = None, live: Optional[Container] = 
         done, refused = [], []
         for ref in body.refs:
             try:
-                approve(ctx.c.store, slug, ref, by=ctx.principal.id)
+                approve(ctx.c.store, slug, ref, by=ctx.principal.id, workspace=str(ctx.session.destination.get("workspace_id") or "") or None)
                 done.append(ref)
             except LifecycleError as exc:
                 refused.append({"ref": ref, "why": str(exc)})
         ctx.audit("workloads.approve", "ok" if not refused else "partial", resource="project", resource_id=slug, approved=len(done), refused=len(refused))
         return {"approved": done, "refused": refused, "by": ctx.principal.id}
+
+    @app.get("/projects/{pid}/workloads/live")
+    def workloads_live(pid: str, workspace_id: Optional[str] = None, ctx: Ctx = Depends(), _: Principal = need(P.reports_view)):
+        """What is actually in a Fabric workspace for the generated notebooks, Spark jobs and Environments, read live and read-only (2026-12-07):
+        which items exist, which item each deployed pipeline's activity points at, whether the deployed code equals the generated copy, the
+        parameters a pipeline passes against the ones the notebook declares, and the latest run. The workspace is the one asked for, else the
+        session's; it must be one the caller is granted. Nothing is written to Fabric and no run is started.
+
+        Fabric's definition calls are slow (about a minute for all items), so the answer is kept for two minutes and refreshed in the background:
+        a call returns what was read last (with its time) and ``state: "reading"`` while a newer read is under way, or ``state: "ready"``."""
+        from adf2fabric.agent.provisioning.transport import ProvisionError
+        from adf2fabric.agent.workloads import live
+
+        slug = ctx.project(pid)
+        ws = guards.valid_guid(workspace_id, "workspace id").lower() if workspace_id else str(ctx.session.destination.get("workspace_id") or "").lower()
+        if not ws:
+            raise HTTPException(409, "Choose the Fabric workspace on the Connections step first.")
+        ctx.grant("workspaces", ws, "workspace")
+        cache, lock = app.state.live_reads, app.state.live_lock
+        key = (slug, ws)
+        project_dir = ctx.c.store.project_dir(slug)
+        with lock:
+            entry = cache.setdefault(key, {"result": None, "at": 0.0, "running": False, "error": ""})
+            if entry["result"] is None:  # after a restart: what the last read recorded, until a new one finishes
+                try:
+                    kept = json.loads((project_dir / "validation" / "live-items.json").read_text(encoding="utf-8"))
+                    if str(kept.get("workspace", "")).lower() == ws:
+                        entry["result"] = kept
+                except (OSError, ValueError):
+                    pass
+            if not entry["running"] and time.time() - entry["at"] > 120:
+                entry["running"], entry["error"] = True, ""
+                session = ctx.session
+                container = ctx.c
+                ctx.audit("workloads.live_read", "requested", resource="project", resource_id=slug)
+
+                def refresh() -> None:
+                    try:
+                        fab, _arm = container.gateways(session)
+                        result = live.read(container.store, slug, fab, ws)
+                        live.save(project_dir, result)
+                        with lock:
+                            entry.update(result=result, at=time.time(), error="")
+                    except ProvisionError as exc:
+                        with lock:
+                            entry.update(error=f"The workspace could not be read from Fabric: {exc}", at=time.time())
+                    except Exception as exc:  # noqa: BLE001  a failed read is said, never raised into the page
+                        with lock:
+                            entry.update(error=f"The read failed ({type(exc).__name__}).", at=time.time())
+                    finally:
+                        with lock:
+                            entry["running"] = False
+
+                threading.Thread(target=refresh, daemon=True, name=f"live-read-{slug}").start()
+            body = {"state": "reading" if entry["running"] else "ready", "error": entry["error"], **(entry["result"] or {"items": []})}
+        body.pop("workspace", None)  # a view carries no id: the panel shows workspace_name
+        return views.sanitize(body)
 
     @app.get("/projects/{pid}/workloads/notebooks")
     def workload_notebooks(pid: str, ctx: Ctx = Depends(), _: Principal = need(P.reports_view)):
@@ -1098,6 +1176,48 @@ def create_app(settings: Optional[Settings] = None, live: Optional[Container] = 
         if body.confirm:
             ctx.audit("workload.create", "ok", resource="project", resource_id=slug, workload=body.workload[:80], item=item, workspace=ws)
         return {"done": body.confirm, "detail": detail, "exists": bool(item) and not body.confirm}
+
+    @app.get("/projects/{pid}/validation/change-notes")
+    def change_notes(pid: str, ctx: Ctx = Depends(), _: Principal = need(P.reports_view)):
+        """The recorded reasons for changes made in Fabric to deployed notebooks / Spark job definitions (who, when, why, what differs)."""
+        from adf2fabric.agent.validation import changes
+
+        slug = ctx.project(pid)
+        rows = [{k: x.get(k) for k in ("kind", "item", "by", "at", "reason", "differences")} for x in changes.load(ctx.c.store.project_dir(slug))]
+        return {"items": views.sanitize(rows)}
+
+    @app.post("/projects/{pid}/validation/change-notes")
+    def change_note_add(pid: str, body: S.ChangeNoteBody, ctx: Ctx = Depends(), _: Principal = need(P.provision_approve)):
+        """Record why a deployed notebook / Spark job definition was changed in Fabric, as the signed-in person (the CLI's change-note). The item
+        is read now (read-only) and the reason is tied to exactly that definition; a later change needs a new reason."""
+        from adf2fabric.agent.provisioning.transport import ProvisionError
+        from adf2fabric.agent.validation import changes, remote
+
+        slug = ctx.project(pid)
+        if not body.confirm:
+            raise HTTPException(422, "The reason is recorded under your name. Confirm it (confirm: true).")
+        workspace = str(ctx.session.destination.get("workspace_id") or "")
+        if not workspace:
+            raise HTTPException(409, "Choose the Fabric workspace on the Connections step first.")
+        ctx.grant("workspaces", workspace, "workspace")
+        if not ctx.c.store.has_workload_manifest(slug):
+            raise HTTPException(409, "This project has no generated notebooks or Spark job definitions.")
+        w = next((x for x in ctx.c.store.load_workload_manifest(slug).workloads
+                  if x.artifact.kind in remote.ITEM_KINDS and (x.artifact.display_name or x.name).lower() == body.item.strip().lower()), None)
+        if w is None:
+            raise HTTPException(404, "No generated notebook or Spark job definition has that name.")
+        fab, _arm = ctx.c.gateways(ctx.session)
+        try:
+            kind, name, expected, live = remote.read_item(fab, workspace, w, ctx.c.store.project_dir(slug))
+            entry = changes.add(ctx.c.store.project_dir(slug), workspace=workspace, kind=kind, item=name, by=ctx.principal.id, reason=body.reason,
+                                current=changes.fingerprint(live), diffs=changes.differences(expected, live))
+        except changes.ChangeNoteError as exc:
+            raise guards.Rejected(str(exc)) from None
+        except ProvisionError as exc:
+            raise HTTPException(502, f"The item could not be read from Fabric: {exc}") from None
+        ctx.audit("validation.change_note", "ok", resource="project", resource_id=slug, item=name[:80], kind=kind)
+        return {"recorded": views.sanitize({k: entry[k] for k in ("kind", "item", "by", "at", "reason", "differences")}),
+                "next": "Read the workspace back (Validate) so the verdict uses it."}
 
     @app.get("/projects/{pid}/output-checks")
     def output_checks(pid: str, ctx: Ctx = Depends(), _: Principal = need(P.reports_view)):

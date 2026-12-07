@@ -100,6 +100,12 @@ class OutputCheckBody(_In):
     format: Optional[Literal["csv", "parquet"]] = None
 
 
+class ChangeNoteBody(_In):
+    item: str = Field(min_length=1, max_length=200)  # the generated notebook / Spark job definition, by its Fabric name
+    reason: str = Field(min_length=10, max_length=500)  # why it was changed in Fabric (no secrets)
+    confirm: bool = False  # the reason is recorded under the signed-in person's name
+
+
 class ChoiceBody(_In):
     method: str
     endpoint: dict[str, str] = Field(default_factory=dict)

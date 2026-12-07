@@ -13,7 +13,7 @@ authorised by the server (see [security.md](security.md)).
 | 4 | Connect | connection cards (only linked services a converted activity still uses are listed; the rest are named once in a closed "need no Fabric connection" section, with what replaced them, 2026-12-04; a "What happens" column says what the tool does by itself), tests, apply; `GET/PUT /pipeline-connection` (the Invoke pipeline connection, chosen from the tenant's FabricDataPipelines connections; apply sets it by itself when exactly one exists) | every linked service has a verdict |
 | 5 | Plan target | `/provisioning` plan, approve, dry run, apply, verify | a current plan exists; apply only after approval and a dry run |
 | 6 | Convert | `convert` stage | pipelines generated |
-| 7 | Deploy | `deploy_dry_run`, `deploy_apply`; `GET /workloads/approvals`, `.../{ref}/code`, `POST /workloads/approve` (read and approve generated notebooks, Spark jobs and Environments as the signed-in person; Deploy creates only approved ones); `GET /package` (Fabric package ZIP, [fabric-package.md](fabric-package.md)) | dry run done; apply confirmed |
+| 7 | Deploy | `deploy_dry_run`, `deploy_apply`; `GET /workloads/approvals`, `.../{ref}/code`, `POST /workloads/approve` (read and approve generated notebooks, Spark jobs and Environments as the signed-in person, **for the chosen workspace**: the list shows each one's status there, with Select all and Approve N selected; Deploy creates only what is approved for that workspace, 2026-12-07, [workload-migration.md](workload-migration.md#approved-per-workspace-2026-12-07)). A refused dry run names each pipeline's own reason; **Notebooks, Spark jobs and Environments: what is in Fabric now** (2026-12-07) is read from Fabric by itself, with its own workspace picker, and lists what is bound and what is not, what was validated, the parameters and the latest run ([workload-migration.md](workload-migration.md#what-is-in-fabric-now-live-view-2026-12-07)); `GET /package` (Fabric package ZIP, [fabric-package.md](fabric-package.md)) | dry run done; apply confirmed |
 | 8 | Validate | `validate` stage | a validation result exists |
 | 9 | Report | `GET /report` | always readable; "verified" only if the backend says so |
 
@@ -75,7 +75,11 @@ the existing nine steps and flows.
     - **Validate step:** runs the checks the approved brief agreed (Consult: validation depth; `panels_ext.validate_plan`, since
       2026-11-27; before that it always ran the static check only): the static check, plus the API and deployment checks (reading the
       chosen workspace back, read-only) when the depth includes them and a workspace is chosen. Without an approved brief, or without a
-      workspace, it runs the static check and says why. Runtime is never started here. It shows the overall badge, the Static badge, the results table, and a Static
+      workspace, it runs the static check and says why. Runtime is never started here. **Changed in Fabric after deploy** (2026-12-07):
+      each generated notebook or Spark job definition that no longer equals what was deployed is listed as "needs a reason" or
+      "explained". A small form (item, why, "Record this under my name", **Record why it was changed**, needs `provision:approve`) records
+      the reason under the signed-in name. "Recorded reasons" lists who, when, why and what differs. Run validation again so the verdict
+      uses it ([migration-validation.md](migration-validation.md#a-deployed-notebook-or-spark-job-definition-changed-in-fabric-change-note-2026-12-07)). It shows the overall badge, the Static badge, the results table, and a Static
       dropdown with every check (failing first, passing ones too). Two plain lines say where the other checks are: "Deployment: read
       back from Fabric on the Deploy step (time): n of m item(s) as expected", or why there is no current read-back. "Runtime: recorded
       when the pipelines run in Fabric". It never shows a red "not deployed": components that only the read-back reports are left out

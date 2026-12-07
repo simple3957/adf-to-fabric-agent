@@ -12,17 +12,16 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 
 from adf2fabric.agent.deployment import notebook_deploy, sjd_deploy
 from adf2fabric.agent.deployment.fabric_deploy import DeployError, FabricClient
-from adf2fabric.agent.workloads import environments
+from adf2fabric.agent.workloads import environments, retarget
 from adf2fabric.agent.workloads.engine import summarize
 from adf2fabric.project.store import ProjectStore
-from adf2fabric.project.workloads import Approval, ExecutionEvidence, FabricEnvironment, WorkloadEntry, WorkloadManifest
+from adf2fabric.project.workloads import Approval, ExecutionEvidence, FabricEnvironment, WorkloadEntry, WorkloadManifest, approved_for
 
 
 class LifecycleError(Exception):
@@ -45,10 +44,23 @@ def _find_environment(m: WorkloadManifest, ident: str) -> Optional[FabricEnviron
     return hits[0] if len(hits) == 1 else None
 
 
+def _decide(item: Any, decision: Approval, workspace: Optional[str]) -> None:
+    """Record a decision. For a workspace it is that workspace's; an approval also stands as the item's own (what confidence, validation and
+    packaging read), while a rejection for one workspace leaves the others alone."""
+    if workspace:
+        item.workspace_approvals[workspace.lower()] = decision
+        if decision.status == "approved" or item.approval.status != "approved":
+            item.approval = decision
+    else:
+        item.approval = decision
+
+
 def approve(store: ProjectStore, project_id: str, ident: str, *, by: str, approve: bool = True, note: str = "",
-            now: Optional[datetime] = None) -> Any:
-    """Approve (or reject) a workload's current artifact, or a generated Fabric Environment's current definition (approved on its own)."""
+            now: Optional[datetime] = None, workspace: Optional[str] = None) -> Any:
+    """Approve (or reject) a workload's current artifact, or a generated Fabric Environment's current definition (approved on its own), for
+    ``workspace`` when one is named (2026-12-07: each workspace gets its own copy of the code, so it is approved per workspace)."""
     m = store.load_workload_manifest(project_id)
+    at = now or datetime.now(timezone.utc)
     env = _find_environment(m, ident)
     if env is not None:
         if approve and (env.problems or not env.definition_file):
@@ -58,8 +70,8 @@ def approve(store: ProjectStore, project_id: str, ident: str, *, by: str, approv
             raise LifecycleError(f"The definition of environment '{env.name}' changed since it was generated: run workloads-generate again.")
         if not by.strip():
             raise LifecycleError("Say who is approving (--by).")
-        environments.approve(env, by.strip(), approve, note, now or datetime.now(timezone.utc))
-        m.updated_at = now or datetime.now(timezone.utc)
+        _decide(env, Approval(status="approved" if approve else "rejected", by=by.strip(), at=at, note=note[:300]), workspace)
+        m.updated_at = at
         store.save_workload_manifest(project_id, m)
         return env
     w = _find(m, ident)
@@ -67,7 +79,7 @@ def approve(store: ProjectStore, project_id: str, ident: str, *, by: str, approv
         raise LifecycleError(f"'{w.id}' has no generated artifact ({w.generation.reason}); there is nothing to approve.")
     if not by.strip():
         raise LifecycleError("Say who is approving (--by).")
-    w.approval = Approval(status="approved" if approve else "rejected", by=by.strip(), at=now or datetime.now(timezone.utc), note=note[:300])
+    _decide(w, Approval(status="approved" if approve else "rejected", by=by.strip(), at=at, note=note[:300]), workspace)
     m.summary = summarize(m)
     m.updated_at = now or datetime.now(timezone.utc)
     store.save_workload_manifest(project_id, m)
@@ -84,8 +96,8 @@ def deploy(store: ProjectStore, project_id: str, client: FabricClient, workspace
         if w.artifact.kind == "none":
             results.append((w, "skipped: no artifact was generated"))
             continue
-        if w.approval.status != "approved":
-            results.append((w, f"skipped: not approved (status {w.approval.status}); run workloads-approve"))
+        if not approved_for(w, workspace):
+            results.append((w, f"skipped: not approved for this workspace (status {w.approval.status}); run workloads-approve --workspace-id"))
             continue
         tracked = project_dir / str(w.artifact.definition_file or w.artifact.file)
         if not tracked.is_file() or hashlib.sha256(tracked.read_bytes()).hexdigest() != w.artifact.sha256:
@@ -93,8 +105,15 @@ def deploy(store: ProjectStore, project_id: str, client: FabricClient, workspace
             continue
         try:
             if w.artifact.kind == "fabric_notebook":
-                r = notebook_deploy.deploy_notebook(client, workspace, w.artifact.display_name or w.name,
-                                                    notebook_deploy.build_definition(project_dir / str(w.artifact.file)), apply=apply)
+                cells, moved = workspace_cells(store, project_id, client, workspace, w)
+                path = project_dir / str(w.artifact.file)
+                if moved:  # this workspace's copy, as create_notebook makes it
+                    path = path.parent / "workspaces" / f"{workspace.lower()}.ipynb"
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text(json.dumps({**json.loads((project_dir / str(w.artifact.file)).read_text(encoding="utf-8")), "cells": cells},
+                                               indent=1), encoding="utf-8")
+                r = notebook_deploy.deploy_notebook(client, workspace, w.artifact.display_name or w.name, notebook_deploy.build_definition(path),
+                                                    apply=apply)
                 if apply and r.item_id:
                     _record_item(w, workspace, r.item_id)
                     if resolutions is not None:
@@ -103,7 +122,7 @@ def deploy(store: ProjectStore, project_id: str, client: FabricClient, workspace
                 if w.artifact.configuration.get("lakehouse") != "set":
                     results.append((w, "skipped: no default lakehouse was set when this definition was generated (--lakehouse-id)"))
                     continue
-                definition = json.loads((project_dir / str(w.artifact.definition_file)).read_text(encoding="utf-8"))
+                definition, _moved = workspace_sjd(store, project_id, client, workspace, w)
                 r = sjd_deploy.deploy_spark_job_definition(client, workspace, w.artifact.display_name or w.name, definition, apply=apply)
                 if apply and r.item_id:
                     _record_item(w, workspace, r.item_id)
@@ -115,6 +134,8 @@ def deploy(store: ProjectStore, project_id: str, client: FabricClient, workspace
             results.append((w, f"{r.action}: {r.detail}" + (f" [{r.item_id}]" if r.item_id else "")))
         except DeployError as exc:
             results.append((w, f"failed: {getattr(exc, 'detail', None) or exc}"))
+        except LifecycleError as exc:  # no lakehouse for its paths in this workspace: said, never sent pointing at another workspace
+            results.append((w, f"failed: {exc}"))
     if apply:
         m.updated_at = datetime.now(timezone.utc)
         store.save_workload_manifest(project_id, m)
@@ -164,7 +185,8 @@ def create_notebook(store: ProjectStore, project_id: str, client: FabricClient, 
     item_id = str(r.item_id).lower()
     at = now or datetime.now(timezone.utc)
     _record_item(w, workspace, item_id)
-    w.approval = Approval(status="approved", by=by.strip(), at=at, note=f"Accepted by creating the generated notebook in Fabric as {item_id} ({r.action})"[:300])
+    _decide(w, Approval(status="approved", by=by.strip(), at=at, note=f"Accepted by creating the generated notebook in Fabric as {item_id} ({r.action})"[:300]),
+            workspace)
     if r.action == "update" or (w.execution.fabric_item_id or "").lower() != item_id:
         w.execution = ExecutionEvidence()
     m.summary = summarize(m)
@@ -273,56 +295,72 @@ def pipeline_item_here(store: ProjectStore, project_id: str, w: WorkloadEntry, w
     return pipeline_item(store, project_id, w)
 
 
-_G = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
-_ONELAKE_ABFSS = re.compile(r"abfss://(" + _G + r")@onelake\.dfs\.fabric\.microsoft\.com/(" + _G + r")/", re.I)
-_ONELAKE_HTTPS = re.compile(r"https://onelake\.dfs\.fabric\.microsoft\.com/(" + _G + r")/(" + _G + r")/", re.I)
 
-
-def onelake_workspaces(cells: list[dict]) -> set[str]:
-    """The workspaces the code's OneLake paths (by id) name."""
-    code = "\n".join(_code(cells))
-    return {m.group(1).lower() for rx in (_ONELAKE_ABFSS, _ONELAKE_HTTPS) for m in rx.finditer(code)}
-
-
-def retarget(cells: list[dict], workspace: str, lakehouse_id: str) -> list[dict]:
-    """The cells with every OneLake path (by id) of another workspace pointed at ``workspace``'s lakehouse ``lakehouse_id``. Paths below the
-    lakehouse (Files/<shortcut>/...) stay the same: the plan makes the shortcuts with the same names in every workspace."""
-    ws, lh = workspace.lower(), lakehouse_id.lower()
-
-    def one(text: str) -> str:
-        text = _ONELAKE_ABFSS.sub(lambda m: m.group(0) if m.group(1).lower() == ws else f"abfss://{ws}@onelake.dfs.fabric.microsoft.com/{lh}/", text)
-        return _ONELAKE_HTTPS.sub(lambda m: m.group(0) if m.group(1).lower() == ws else f"https://onelake.dfs.fabric.microsoft.com/{ws}/{lh}/", text)
-
-    out = []
-    for c in cells:
-        c = dict(c)
-        if c.get("cell_type") == "code":
-            src = c.get("source", "")
-            c["source"] = [one(x) for x in src] if isinstance(src, list) else one(str(src))
-        out.append(c)
-    return out
-
-
-def workspace_cells(store: ProjectStore, project_id: str, client: FabricClient, workspace: str, w: WorkloadEntry) -> tuple[list[dict], bool]:
-    """(cells, retargeted): the generated notebook as it must be in ``workspace``. When its OneLake paths name another workspace, they are
-    pointed at this workspace's lakehouse of the name the storage map chose; that lakehouse must exist here."""
+def workspace_target(store: ProjectStore, project_id: str, client: FabricClient, workspace: str, what: str) -> retarget.Target:
+    """The lakehouse generated code must use in ``workspace``: the one of the name the storage map chose, which must be there (Plan target
+    creates it with its shortcuts). Its workspace's name is read too, since a path may name the workspace by name."""
+    from adf2fabric.agent.deployment.fabric_deploy import FABRIC_API
     from adf2fabric.agent.deployment.shortcut_deploy import list_lakehouses
 
-    cells = json.loads((store.project_dir(project_id) / str(w.artifact.file)).read_text(encoding="utf-8")).get("cells", [])
-    if not (onelake_workspaces(cells) - {workspace.lower()}):
-        return cells, False
     try:
         name = str(json.loads((store.project_dir(project_id) / "storage" / "storage-map.json").read_text(encoding="utf-8")).get("lakehouse") or "")
     except (OSError, ValueError):
         name = ""
     if not name:
-        raise LifecycleError(f"'{w.name}' reads its data through a lakehouse in another workspace, and no lakehouse name is chosen for this "
-                             "project (the storage map). Run the storage map, then plan the lakehouse on Plan target.")
+        raise LifecycleError(f"'{what}' reads its data through a lakehouse, and no lakehouse name is chosen for this project (the storage map). "
+                             "Run the storage map, then plan the lakehouse on Plan target.")
     lh = list_lakehouses(client, workspace).get(name.lower())
     if not lh:
-        raise LifecycleError(f"'{w.name}' reads its data through lakehouse '{name}' and its OneLake shortcuts, which this workspace does not "
-                             "have yet. Create them first (Plan target: approve and apply the lakehouse and shortcut steps), then create the notebook.")
-    return retarget(cells, workspace, lh), True
+        raise LifecycleError(f"'{what}' reads its data through lakehouse '{name}' and its OneLake shortcuts, which this workspace does not have "
+                             "yet. Run Plan target for this workspace first (approve and apply the lakehouse and shortcut steps), then deploy.")
+    resp = client._call("GET", f"{FABRIC_API}/workspaces/{workspace}")
+    ws_name = str((resp.json() or {}).get("displayName") or "") if getattr(resp, "status_code", 0) == 200 else ""
+    return retarget.Target(workspace.lower(), ws_name, str(lh).lower(), name)
+
+
+def workspace_cells(store: ProjectStore, project_id: str, client: FabricClient, workspace: str, w: WorkloadEntry) -> tuple[list[dict], bool]:
+    """(cells, retargeted): the generated notebook as it must be in ``workspace``. Every OneLake lakehouse path, by id or by name, that does
+    not name this workspace's lakehouse is pointed at it; that lakehouse must exist here. Code without OneLake paths is unchanged."""
+    cells = json.loads((store.project_dir(project_id) / str(w.artifact.file)).read_text(encoding="utf-8")).get("cells", [])
+    code = retarget.code_text(cells)
+    if not retarget.references(code):
+        return cells, False
+    target = workspace_target(store, project_id, client, workspace, w.artifact.display_name or w.name)
+    if not retarget.foreign(code, target):
+        return cells, False
+    return retarget.cells(cells, target), True
+
+
+def _sjd_props(project_dir: Path, w: WorkloadEntry) -> dict:
+    d = json.loads((project_dir / str(w.artifact.definition_file)).read_text(encoding="utf-8"))
+    part = next((p for p in d.get("parts", []) if p.get("path") == sjd_deploy.SJD_PART), None)
+    if part is None:
+        raise LifecycleError(f"'{w.name}': the generated definition has no {sjd_deploy.SJD_PART} part; generate it again.")
+    import base64
+
+    return json.loads(base64.b64decode(part["payload"]).decode("utf-8"))
+
+
+def workspace_sjd(store: ProjectStore, project_id: str, client: FabricClient, workspace: str, w: WorkloadEntry) -> tuple[dict, bool]:
+    """(definition, retargeted): the generated Spark job definition as it must be in ``workspace`` (2026-12-07; before, a definition was sent
+    unchanged to every workspace, so it read the first workspace's lakehouse). Its main file and arguments are re-pointed like a notebook's
+    paths and its default lakehouse is this workspace's; a re-pointed copy is kept beside the generated file (``workspaces/<id>.json``), so
+    validation compares the item with what was sent."""
+    project_dir = store.project_dir(project_id)
+    props = _sjd_props(project_dir, w)
+    definition = json.loads((project_dir / str(w.artifact.definition_file)).read_text(encoding="utf-8"))
+    if not retarget.sjd_needs_lakehouse(props):
+        return definition, False
+    target = workspace_target(store, project_id, client, workspace, w.artifact.display_name or w.name)
+    moved = retarget.sjd(props, target)
+    if moved == props:
+        return definition, False
+    copy = project_dir / str(w.artifact.definition_file)
+    copy = copy.parent / "workspaces" / f"{workspace.lower()}.json"
+    copy.parent.mkdir(parents=True, exist_ok=True)
+    definition = sjd_deploy.build_definition(moved)
+    copy.write_text(json.dumps(definition, indent=1), encoding="utf-8")
+    return definition, True
 
 
 def notebooks_to_create(store: ProjectStore, project_id: str, workspace: str, pipelines: Optional[list[str]] = None) -> list[WorkloadEntry]:
@@ -333,7 +371,7 @@ def notebooks_to_create(store: ProjectStore, project_id: str, workspace: str, pi
     scope = {p.lower() for p in pipelines} if pipelines else None
     out = []
     for w in store.load_workload_manifest(project_id).workloads:
-        if w.artifact.kind != "fabric_notebook" or w.generation.status != "generated" or w.approval.status != "approved":
+        if w.artifact.kind != "fabric_notebook" or w.generation.status != "generated" or not approved_for(w, workspace):
             continue
         if (w.artifact.fabric_item_ids or {}).get(workspace.lower()):
             continue
@@ -350,7 +388,7 @@ def dataflows_to_create(store: ProjectStore, project_id: str, workspace: str, pi
         return []
     scope = {p.lower() for p in pipelines} if pipelines else None
     return [w for w in store.load_workload_manifest(project_id).workloads
-            if w.artifact.kind == "fabric_dataflow" and w.approval.status == "approved" and not (w.artifact.fabric_item_ids or {}).get(workspace.lower())
+            if w.artifact.kind == "fabric_dataflow" and approved_for(w, workspace) and not (w.artifact.fabric_item_ids or {}).get(workspace.lower())
             and (scope is None or {u.split("/", 1)[0].lower() for u in w.used_by} & scope)]
 
 
@@ -393,7 +431,7 @@ def spark_jobs_to_create(store: ProjectStore, project_id: str, workspace: str, p
     scope = {p.lower() for p in pipelines} if pipelines else None
     out = []
     for w in store.load_workload_manifest(project_id).workloads:
-        if w.artifact.kind != "fabric_spark_job_definition" or w.approval.status != "approved":
+        if w.artifact.kind != "fabric_spark_job_definition" or not approved_for(w, workspace):
             continue
         if w.generation.status not in ("generated", "generated_with_open_issues") or w.artifact.configuration.get("lakehouse") != "set":
             continue
@@ -446,7 +484,7 @@ def bind_deployed(store: ProjectStore, project_id: str, client: FabricClient, wo
     item_id = item_id.strip().strip("{}").lower()
     at = now or datetime.now(timezone.utc)
     _record_item(w, workspace, item_id)
-    w.approval = Approval(status="approved", by=by.strip(), at=at, note=f"Accepted by binding the deployed notebook {item_id}: {why}"[:300])
+    _decide(w, Approval(status="approved", by=by.strip(), at=at, note=f"Accepted by binding the deployed notebook {item_id}: {why}"[:300]), workspace)
     if w.execution.status == "not_run" and (ran := recorded_run(store, project_id, w, item_id, workspace)) is not None:
         w.execution = ran
     m.summary = summarize(m)

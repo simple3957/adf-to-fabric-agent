@@ -9,7 +9,7 @@ from __future__ import annotations
 import streamlit as st
 
 import theme
-from api_client import ApiClient
+from api_client import ApiClient, ApiError
 import options
 from components import STATE_LABELS, call, can, empty_state, intent, read, run_job, short_source, state_badge, status_badge, test_report, typed_confirm
 import panels_assist
@@ -599,8 +599,10 @@ def deploy(api: ApiClient, pid: str, dest: dict, conversion: dict | None, result
                    f"{', '.join(not_ours[:6])}{' …' if len(not_ours) > 6 else ''}. Deploying would replace them. Check them in Fabric; to replace "
                    "them, tick 'Overwrite pipelines this project did not deploy' and run the dry run again. Otherwise leave them out.")
     if result and not result.get("applied") and refused:
-        st.warning(f"The dry run refused {len(refused)} pipeline(s): {', '.join(refused[:4])}{f' and {len(refused) - 4} more' if len(refused) > 4 else ''}. Fix the cause shown below (usually an unbound connection) "
-                   "and run the dry run again; the real deploy unlocks only after a clean one.")
+        why = {r["name"]: (r.get("detail") or "").removeprefix("not pushed: ") for r in result["results"] if r.get("action") in ("failed", "refused")}
+        st.warning(f"The dry run refused {len(refused)} pipeline(s). Fix the cause, or leave them out, and run the dry run again; the real "
+                   "deploy unlocks only after a clean one.\n\n" + "\n".join(f"- **{theme.esc(n)}**: {theme.esc(why.get(n, '')[:220])}" for n in refused[:6])
+                   + (f"\n- … and {len(refused) - 6} more (table below)" if len(refused) > 6 else ""))
         passed = [r["name"] for r in result["results"] if r.get("action") not in ("failed", "refused") and r["name"] in known]
         if passed:
             def _only_passed(names=passed):  # set before the picker is drawn on the next run
@@ -669,6 +671,7 @@ def deploy(api: ApiClient, pid: str, dest: dict, conversion: dict | None, result
     explain_for_step(api, pid, "deploy")
     panels_results.results(api, pid, key="dep-res")
     _approvals(api, pid)
+    _live_items(api, pid, dest)
     _notebooks(api, pid)
     _compare(api, pid)  # read-only: compare the latest runs (it sat inside the package section until 2026-11-17, so it was hidden until a package was built)
     _package(api, pid)
@@ -677,12 +680,17 @@ def deploy(api: ApiClient, pid: str, dest: dict, conversion: dict | None, result
 def _approvals(api: ApiClient, pid: str) -> None:
     """Generated notebooks, Spark job definitions and Environments wait for a person's approval before Deploy creates them. Read the code,
     tick what you accept, approve: you are recorded as the approver. Nothing is created in Fabric here."""
-    items = (read(api, "workload_approvals", pid) or {}).get("items") or []
+    got = read(api, "workload_approvals", pid) or {}
+    items = got.get("items") or []
     if not items:
         return
     waiting = [i for i in items if i["status"] != "approved"]
-    st.markdown(f"#### Generated code to approve · {len(waiting)} waiting" + (f" · {len(items) - len(waiting)} approved" if len(items) > len(waiting) else ""))
-    st.caption("Deploy creates only what a person approved. Read each one, then approve: you are recorded as accepting it. Approving creates nothing in Fabric.")
+    st.markdown(f"#### Generated code to approve for this workspace · {len(waiting)} waiting"
+                + (f" · {len(items) - len(waiting)} approved" if len(items) > len(waiting) else ""))
+    st.caption("Each workspace gets its own copy of the code, with its storage paths pointed at that workspace's lakehouse, so it is approved "
+               "for each workspace. Deploy creates only what a person approved for the chosen workspace. Read each one, then approve: you are "
+               "recorded as accepting it. Approving creates nothing in Fabric." + ("" if got.get("workspace_chosen") else
+               " No workspace is chosen yet: an approval now counts for the first workspace you deploy to."))
     st.dataframe([{"item": i["name"], "kind": i["kind"], "from": i["source"], "status": i["status"], "approved by": i.get("approved_by") or ""}
                   for i in items], hide_index=True)
     for i in waiting:
@@ -696,7 +704,8 @@ def _approvals(api: ApiClient, pid: str) -> None:
     if not waiting:
         return
     labels = {f"{i['name']} ({i['kind']})": i["ref"] for i in waiting}
-    chosen = st.multiselect("Approve these", list(labels), default=list(labels), key=f"approve-pick-{pid}")
+    every = st.checkbox(f"Select all {len(labels)}", value=True, key=f"approve-all-{pid}")
+    chosen = list(labels) if every else st.multiselect("Approve these", list(labels), default=[], key=f"approve-pick-{pid}")
     allowed = can("provision:approve")
     if st.button(f"Approve {len(chosen)} selected", type="primary", key=f"approve-go-{pid}", disabled=not (chosen and allowed),
                  help=None if allowed else "Approving generated code needs provision:approve."):
@@ -774,6 +783,91 @@ def _package(api: ApiClient, pid: str) -> None:
         st.caption("Set per target in parameter.yml: " + "; ".join(got["parameters"]))
     st.download_button("Download the package (ZIP)", base64.b64decode(got["zip"]), file_name=got["file_name"], mime="application/zip",
                        key="pkg-dl", type="primary")
+
+
+def _live_items(api: ApiClient, pid: str, dest: dict) -> None:
+    """Notebooks, Spark job definitions and Environments as Fabric holds them now (2026-12-07). Nothing here is read from the project's own
+    records or waits for a click: the server asks Fabric (read-only), keeps the answer for two minutes and refreshes it in the background, and
+    this part of the page refreshes itself. Bound, validated, parameters and the latest run are all what Fabric said."""
+    st.markdown("#### Notebooks, Spark jobs and Environments: what is in Fabric now")
+    current = str(dest.get("workspace_id") or "")
+    names = {current: "the chosen workspace"} if current else {}
+    try:
+        for w in call(api.workspaces, dest.get("provider"), dest.get("account")) or []:
+            wid = str(w.get("id") or "")
+            if wid:
+                names[wid] = str(w.get("name") or w.get("display_name") or w.get("displayName") or wid)
+    except Exception:  # noqa: BLE001 - the picker is a convenience; the chosen workspace is always there
+        pass
+    if not names:
+        st.caption("Choose a Fabric workspace on the Connections page first.")
+        return
+    ids = list(names)
+    ws = st.selectbox("Workspace to look at", ids, index=ids.index(current) if current in ids else 0, format_func=lambda i: names[i],
+                      key=f"live-ws-{pid}", help="Any workspace you may use; it does not change the workspace chosen for Deploy.")
+
+    @st.fragment(run_every=5)
+    def view() -> None:
+        try:
+            got = api.workloads_live(pid, ws)
+        except ApiError as err:
+            st.warning(err.message)
+            return
+        items = got.get("items") or []
+        read_at = got.get("read_at")
+        st.caption(("Reading Fabric again… " if got.get("state") == "reading" else "") + (f"Last read from Fabric: {_when(read_at)} (UTC)." if read_at
+                   else "Reading Fabric for the first time: this takes up to a minute. This part of the page updates by itself."))
+        if got.get("error"):
+            st.warning(got["error"])
+        for p in got.get("problems") or []:
+            st.warning(p)
+        if not items:
+            return
+        life = {"equal": "✅ code equals the generated one", "published": "✅ published", "changed": "🟠 changed in Fabric", "explained": "🟡 changed, explained",
+                "unreadable": "⚠️ could not be read", "absent": "⬜ not in this workspace"}
+
+        def check(r: dict) -> str:
+            v = r["validated"]
+            text = life.get(v["state"], v["state"])
+            if v["state"] == "explained":
+                text += f" by {v.get('explained_by')}"
+            return text + (": " + "; ".join(v["detail"][:2]) if v["state"] in ("changed", "unreadable") and v["detail"] else "")
+
+        def params(r: dict) -> str:
+            pa = r["parameters"]
+            if pa["problems"]:
+                return "⚠️ " + "; ".join(pa["problems"])
+            return ("✅ passes " + ", ".join(pa["passed"]) + ", all declared") if pa["passed"] else "none passed"
+
+        def run(r: dict) -> str:
+            return f"{r['last_run']['status']} {_when(r['last_run']['at'])}" if r.get("last_run") else "-"
+
+        def appr(r: dict) -> str:
+            a = r["approved"]
+            return f"{a['by'] or 'approved'}, {_when(a['at'])}" if a["ok"] else "not approved for this workspace"
+
+        things = [r for r in items if r["kind"] != "environment"]
+        bound, loose = [r for r in things if r["bound"]["ok"]], [r for r in things if not r["bound"]["ok"]]
+        st.markdown(f"**Bound ({len(bound)}):** each deployed pipeline's activity runs this item, and the item was read back from Fabric")
+        if bound:
+            st.dataframe([{"Item": r["name"], "Kind": r["kind"], "Used by": ", ".join(r["used_by"]), "Made by": r["made_by"], "Approved": appr(r),
+                           "Validated (read back)": check(r), "Parameters": params(r), "Latest run": run(r)} for r in bound], hide_index=True)
+        else:
+            st.caption("Nothing is bound in this workspace yet.")
+        st.markdown(f"**Not bound ({len(loose)}):** what is done, what is missing, and the next step")
+        if loose:
+            st.dataframe([{"Item": r["name"], "Kind": r["kind"], "Made by": r["made_by"], "Approved": appr(r),
+                           "In Fabric": "yes" if r["in_fabric"] else "no", "Why not bound": "; ".join(r["bound"]["reasons"]) or "-", "Next": r["next"]}
+                          for r in loose], hide_index=True)
+        else:
+            st.caption("Every notebook and Spark job here is bound.")
+        envs = [r for r in items if r["kind"] == "environment"]
+        if envs:
+            st.markdown(f"**Environments ({len(envs)}):**")
+            st.dataframe([{"Item": r["name"], "Approved": appr(r), "In Fabric": "yes" if r["in_fabric"] else "no", "State": check(r),
+                           "Attached to": ", ".join(r["used_by"]) or "-", "Next": r["next"]} for r in envs], hide_index=True)
+
+    view()
 
 
 def _notebooks(api: ApiClient, pid: str) -> None:

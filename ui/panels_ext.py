@@ -387,7 +387,8 @@ def _approval_and_apply(api: ApiClient, pid: str, prov: dict) -> None:
 # Each check is run where it belongs (2026-11-11): Validate re-reads the source and the generated files (static); the Deploy step reads the
 # workspace back right after a deploy (api, deployment); the runtime check is recorded when pipelines run in Fabric. One verdict covers all.
 STAGE_TITLES = {"static": "Static", "api": "API", "deployment": "Deployment", "runtime": "Runtime"}
-DEPLOY_NOTES = ("not deployed", "deployed definition differs from the generated file")
+DEPLOY_NOTES = ("not deployed", "deployed definition differs from the generated file", "deployed item differs from the generated file",
+                "deployed item changed in Fabric (explained)")
 
 
 def validate_plan(brief: dict | None, dest: dict | None) -> tuple[list[str], str]:
@@ -423,7 +424,39 @@ def validate(api: ApiClient, pid: str, val: dict | None, dest: dict | None = Non
         return
     _validation_body(val, show=tuple(stages))
     _checked_elsewhere(val)
+    _changed_in_fabric(api, pid, val)
     explain_for_step(api, pid, "validate")
+
+
+def _changed_in_fabric(api: ApiClient, pid: str, val: dict) -> None:
+    """Deployed notebooks / Spark job definitions a person changed in Fabric (2026-12-07): each needs who changed it and why. A recorded reason
+    keeps the difference in the report as explained; a later change needs a new one."""
+    rows = [c for stage in (val.get("checks_by_stage") or {}).values() for c in stage if c["id"] == "deployment.item_definition_matches"
+            and c["result"] != "PASS"]
+    notes = (read(api, "change_notes", pid) or {}).get("items") or []
+    if not rows and not notes:
+        return
+    st.markdown("##### Changed in Fabric after deploy")
+    open_ = [c for c in rows if c["required"]]
+    if rows:
+        _table([{"Item": c["component"], "State": "explained" if not c["required"] else "needs a reason", "What": c["summary"]} for c in rows], "")
+    if open_:
+        names = [str(c["component"]).split(":", 1)[-1] for c in open_]
+        with st.form(key=f"change-note-{pid}"):
+            item = st.selectbox("Item", names)
+            reason = st.text_area("Why was it changed?", max_chars=500, placeholder="e.g. Re-ran the job by hand with a new output folder, "
+                                  "because the job never overwrites its output.")
+            ok = st.checkbox("Record this under my name")
+            if st.form_submit_button("Record why it was changed", disabled=not can("provision:approve"),
+                                     help=None if can("provision:approve") else "Recording a reason needs provision:approve."):
+                if not ok:
+                    st.warning("Tick 'Record this under my name' first.")
+                elif (got := call(api.add_change_note, pid, item, reason)) is not None:
+                    st.success(f"Recorded by {theme.esc(got['recorded']['by'])}. {theme.esc(got['next'])}")
+    if notes:
+        with st.expander(f"Recorded reasons ({len(notes)})"):
+            _table([{"Item": n["item"], "By": n["by"], "When": _when(n["at"]), "Why": n["reason"], "What differs": "; ".join(n.get("differences") or [])}
+                    for n in notes], "")
 
 
 def _when(stamp: str) -> str:

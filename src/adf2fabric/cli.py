@@ -858,15 +858,18 @@ def workloads_generate(project_name, compute_sources, databricks_token_env, allo
 @click.option("--by", "by", required=True, help="Who is approving.")
 @click.option("--reject", is_flag=True, help="Record a rejection instead.")
 @click.option("--note", default="", help="Why (optional).")
+@click.option("--workspace-id", default=None,
+              help="The Fabric workspace this approval is for. Each workspace gets its own copy of the code (paths pointed at its lakehouse), "
+                   "so a workspace the item is not in yet needs its own approval.")
 @_audited("workloads.approve")
-def workloads_approve(project_name: str, workload: str, by: str, reject: bool, note: str) -> None:
+def workloads_approve(project_name: str, workload: str, by: str, reject: bool, note: str, workspace_id: Optional[str]) -> None:
     """Approve (or reject) a workload's CURRENT generated artifact for deployment to Fabric, or a generated Fabric Environment
     (give its name; it is approved on its own)."""
     from adf2fabric.agent.workloads.lifecycle import LifecycleError, approve
 
     store = ProjectStore(projects_root(load_config()))
     try:
-        w = approve(store, project_name, workload, by=by, approve=not reject, note=note)
+        w = approve(store, project_name, workload, by=by, approve=not reject, note=note, workspace=workspace_id)
     except (LifecycleError, ProjectNotFoundError) as exc:
         click.secho(str(exc), fg="red", err=True)
         sys.exit(1)
@@ -1100,6 +1103,47 @@ def provision_verify(project_name: str, auth: str, **auth_env) -> None:
         click.echo(f"  - {r.step_id}: {r.status.value} {r.detail[:120]}")
     if not report.all_verified:
         sys.exit(2)
+
+
+@cli.command(name="change-note")
+@click.option("--project", "project_name", required=True)
+@click.option("--workspace-id", required=True, help="The Fabric workspace the item is deployed in (read-only).")
+@click.option("--item", required=True, help="The generated notebook or Spark job definition, by its Fabric name.")
+@click.option("--by", "by", required=True, help="Who changed it.")
+@click.option("--reason", required=True, help="Why it was changed (a sentence; no secrets).")
+@azure_auth_options()
+def change_note_cmd(project_name: str, workspace_id: str, item: str, by: str, reason: str, auth: str, **auth_env) -> None:
+    """Record who changed a deployed notebook or Spark job definition in Fabric, and why. Reads the item now (read-only) and ties the reason
+    to exactly that definition: validation then shows the change as explained; a later change needs a new reason."""
+    from adf2fabric import cloud
+    from adf2fabric.agent.provisioning.transport import FabricGateway, ProvisionError
+    from adf2fabric.agent.validation import changes, engine, remote
+    from adf2fabric.connectivity._azure import build_credential
+
+    store = ProjectStore(projects_root(load_config()))
+    if not store.has_workload_manifest(project_name):
+        click.secho("This project has no generated notebooks or Spark job definitions.", fg="red", err=True)
+        sys.exit(1)
+    m = store.load_workload_manifest(project_name)
+    w = next((x for x in m.workloads if x.artifact.kind in remote.ITEM_KINDS and (x.artifact.display_name or x.name).lower() == item.lower()), None)
+    if w is None:
+        names = sorted((x.artifact.display_name or x.name) for x in m.workloads if x.artifact.kind in remote.ITEM_KINDS)
+        click.secho(f"No generated notebook or Spark job definition named '{item}'. Known: {', '.join(names)}", fg="red", err=True)
+        sys.exit(1)
+    credential, _ = build_credential(credential_from(auth, **auth_env))
+    fab = FabricGateway(lambda: credential.get_token(cloud.FABRIC_SCOPE).token)
+    try:
+        kind, name, expected, live = remote.read_item(fab, workspace_id, w, store.project_dir(project_name))
+        entry = changes.add(store.project_dir(project_name), workspace=workspace_id, kind=kind, item=name, by=by, reason=reason,
+                            current=changes.fingerprint(live), diffs=changes.differences(expected, live))
+    except (ProvisionError, changes.ChangeNoteError) as exc:
+        click.secho(str(exc), fg="red", err=True)
+        sys.exit(1)
+    click.echo(f"Recorded: {kind} '{name}' changed in Fabric, by {entry['by']} ({entry['at']}): {entry['reason']}")
+    for d in entry["differences"]:
+        click.echo(f"  - {d}")
+    report = engine.record(store, project_name, readback=True, fab=fab, workspace=workspace_id)
+    click.echo(f"Validation read back again: {report.overall}")
 
 
 @cli.command(name="validate")

@@ -242,6 +242,8 @@ class WorkloadEntry(_Strict):
     generation: GenerationEvidence = Field(default_factory=GenerationEvidence)
     execution: ExecutionEvidence = Field(default_factory=ExecutionEvidence)
     approval: Approval = Field(default_factory=Approval)
+    # 2026-12-07: a workspace gets its own copy (paths pointed at its lakehouse), so a person approves the code for each workspace
+    workspace_approvals: dict[str, Approval] = Field(default_factory=dict)  # workspace id (lower) -> approval
     fabric_environment: Optional[str] = None  # the FabricEnvironment (id) its libraries come from: a Databricks job environment
 
 
@@ -281,8 +283,28 @@ class FabricEnvironment(_Strict):
     definition_file: Optional[str] = None  # project-relative path of the REST definition (parts), once generated
     sha256: Optional[str] = None
     approval: Approval = Field(default_factory=Approval)
+    workspace_approvals: dict[str, Approval] = Field(default_factory=dict)  # workspace id (lower) -> approval (2026-12-07)
     fabric_item_ids: dict[str, str] = Field(default_factory=dict)  # workspace id (lower) -> environment id
     published: dict[str, str] = Field(default_factory=dict)  # workspace id (lower) -> publish state read after the last publish
+
+
+def approved_for(item: "WorkloadEntry | FabricEnvironment", workspace: Optional[str]) -> bool:
+    """Whether a person approved this generated item for ``workspace`` (2026-12-07: each workspace gets its own copy of the code).
+
+    An approval given for a workspace decides for that workspace. The one approval given before approvals were per workspace (or with no
+    workspace named) still covers the workspaces the item is already in, and the first workspace it goes to; any other workspace needs its
+    own. Without a workspace, the item's approval decides."""
+    if not workspace:
+        return item.approval.status == "approved"
+    ws = workspace.lower()
+    own = item.workspace_approvals.get(ws)
+    if own is not None:
+        return own.status == "approved"
+    if item.approval.status != "approved":
+        return False
+    ids = item.artifact.fabric_item_ids if isinstance(item, WorkloadEntry) else item.fabric_item_ids
+    there = {k.lower() for k in ids}
+    return ws in there or (not there and not item.workspace_approvals)
 
 
 class WorkloadManifest(_Strict):

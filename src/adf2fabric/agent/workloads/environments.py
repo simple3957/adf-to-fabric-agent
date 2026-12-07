@@ -32,7 +32,7 @@ from typing import Any, Callable, Optional
 
 from adf2fabric.agent.deployment.fabric_deploy import FABRIC_API, DeployError, FabricClient
 from adf2fabric.agent.workloads import databricks_jobs
-from adf2fabric.project.workloads import Approval, EnvironmentLibrary, FabricEnvironment
+from adf2fabric.project.workloads import Approval, EnvironmentLibrary, FabricEnvironment, approved_for
 
 PUBLISH_WAIT_SECONDS = 1200  # a full publish took about 5 minutes live; Microsoft says 3-6 minutes typically
 _NAME_BAD = re.compile(r"[^A-Za-z0-9_-]+")
@@ -131,7 +131,7 @@ def keep_decisions(new: list[FabricEnvironment], old: list[FabricEnvironment]) -
                 if was is not None:
                     lib.file, lib.sha256 = was.file, was.sha256
         if e.sha256 and e.sha256 == o.sha256:
-            e.approval = o.approval
+            e.approval, e.workspace_approvals = o.approval, dict(o.workspace_approvals)
     return new
 
 
@@ -177,9 +177,9 @@ def ensure(client: FabricClient, workspace: str, env: FabricEnvironment, project
     definition changed since, or when an Environment of its name is already there but not this project's (it is never changed)."""
     ws = workspace.lower()
     known = env.fabric_item_ids.get(ws)
-    if env.approval.status != "approved":
-        raise DeployError(f"Environment '{env.name}' is not approved (status {env.approval.status}): approve it first "
-                          f"(adf2fabric workloads-approve --workload {env.name}).")
+    if not approved_for(env, workspace):
+        raise DeployError(f"Environment '{env.name}' is not approved for this workspace (status {env.approval.status}): approve it first "
+                          f"(Deploy step, or adf2fabric workloads-approve --workload {env.name} --workspace-id <id>).")
     if not current(env, project_dir):
         raise DeployError(f"The definition of environment '{env.name}' changed since it was generated: run workloads-generate again.")
     there = list_environments(client, workspace).get(env.name.lower())

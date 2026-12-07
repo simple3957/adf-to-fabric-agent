@@ -162,7 +162,15 @@ def run_job(start: Callable[[], dict], label: str, intent_name: Optional[str] = 
     server hands back the same job, so nothing is started twice. The key is dropped once the job has finished.
     """
     try:
-        job = start()
+        try:
+            job = start()
+        except ApiError as err:
+            if not (intent_name and err.status == 422 and "Idempotency-Key was already used" in err.message):
+                raise
+            # 2026-12-07: the key belonged to an earlier request whose end this page never saw (a reload, another workspace) and the person
+            # has since changed an option. It is a new request, so it gets a new key, once; a repeated click of the same request keeps its key
+            st.session_state.get("intents", {}).pop(intent_name, None)
+            job = start()
     except ApiError as err:
         if intent_name and err.status == 422:  # a key the server bound to a different request (options changed): use a new one next time
             st.session_state.get("intents", {}).pop(intent_name, None)

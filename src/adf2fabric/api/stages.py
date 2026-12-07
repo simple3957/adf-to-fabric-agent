@@ -335,6 +335,10 @@ def _notebooks_for_deploy(c: Container, session: Session, pid: str, workspace: s
         label = w.artifact.display_name or w.name
         try:
             existing = sjd_deploy.list_spark_job_definitions(client, workspace).get(label.lower())
+            try:  # this workspace's copy: its paths and default lakehouse must be here (2026-12-07); said at the dry run, not at apply
+                wl.workspace_sjd(c.store, pid, client, workspace, w)
+            except wl.LifecycleError as exc:
+                raise StageError(f"Spark job definition '{label}' could not be prepared for this workspace: {exc}") from None
             if existing:
                 target = clash
             elif stage == "deploy_apply":
