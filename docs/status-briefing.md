@@ -80,6 +80,11 @@ Fabric UI, deploy then used the library, and all eight Fabric values equal the A
   Completed, and its output equals the independent expected result (9 of 9 rows, same SHA-256). The evidence is in
   `projects/zz-adf2fabric-trial/verification/hdinsight/`. There is still no real HDInsight run to compare with: a free trial's 4 vCPU
   cannot hold a cluster.
+- Closed (2026-12-07): the Databricks Job tests were rebuilt in the free-trial subscription (Premium workspace `zz-a2f-trial-dbx`, storage through a
+  Unity Catalog external location on the Access Connector's managed identity, ADF through its managed identity). The 3 pipelines ran in ADF and in
+  Fabric and match, and all 8 outputs equal Databricks row by row (`projects/zz-adf2fabric-trial/verification/databricks/`). Serverless compute
+  there could not install from PyPI, so `humanize` is installed as a workspace wheel. Also rebuilt and passed on 2026-12-04/07: ADF CDC → Copy job
+  (`projects/zz-trial-cdc/verification/cdc/`) and U-SQL (`projects/zz-adf2fabric-trial/verification/usql/`).
 - Partly closed (2026-12-03): the Databricks Job tests of 2026-11-13 now have an evidence folder in project `adf2fabricv1` (`verification/databricks-job/`): both Fabric runs and every activity succeeded, and the parameters, task order and libraries equal the Databricks jobs, read back from Fabric. The row-for-row output comparison with Databricks was not kept and cannot be repeated while the factory's subscription is out of credits (its storage account is disabled).
 - Open: `tests/test_live.py` defaults to project `adf2fabricv1-ui-check`, which exists on one machine only; elsewhere set
   `ADF2FABRIC_LIVE_PROJECT`.
