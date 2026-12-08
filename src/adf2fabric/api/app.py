@@ -1026,14 +1026,16 @@ def create_app(settings: Optional[Settings] = None, live: Optional[Container] = 
         return {"approved": done, "refused": refused, "by": ctx.principal.id}
 
     @app.get("/projects/{pid}/workloads/live")
-    def workloads_live(pid: str, workspace_id: Optional[str] = None, ctx: Ctx = Depends(), _: Principal = need(P.reports_view)):
+    def workloads_live(pid: str, workspace_id: Optional[str] = None, refresh: bool = False, ctx: Ctx = Depends(), _: Principal = need(P.reports_view)):
         """What is actually in a Fabric workspace for the generated notebooks, Spark jobs and Environments, read live and read-only (2026-12-07):
         which items exist, which item each deployed pipeline's activity points at, whether the deployed code equals the generated copy, the
         parameters a pipeline passes against the ones the notebook declares, and the latest run. The workspace is the one asked for, else the
         session's; it must be one the caller is granted. Nothing is written to Fabric and no run is started.
 
-        Fabric's definition calls are slow (about a minute for all items), so the answer is kept for two minutes and refreshed in the background:
-        a call returns what was read last (with its time) and ``state: "reading"`` while a newer read is under way, or ``state: "ready"``."""
+        Fabric is read only WHEN REQUIRED, never on a timer: with ``refresh=true`` (the page asks when the step is opened and after a deploy,
+        convert, validation or run finished), or when nothing was ever read. Fabric's definition calls are slow (about a minute for all items), so
+        the read runs in the background: a call returns what was read last (with its time) and ``state: "reading"`` while a read is under way, or
+        ``state: "ready"``. A call without ``refresh`` only returns the kept answer; it never reads Fabric."""
         from adf2fabric.agent.provisioning.transport import ProvisionError
         from adf2fabric.agent.workloads import live
 
@@ -1054,7 +1056,7 @@ def create_app(settings: Optional[Settings] = None, live: Optional[Container] = 
                         entry["result"] = kept
                 except (OSError, ValueError):
                     pass
-            if not entry["running"] and time.time() - entry["at"] > 120:
+            if not entry["running"] and (refresh or (entry["result"] is None and not entry["at"])):
                 entry["running"], entry["error"] = True, ""
                 session = ctx.session
                 container = ctx.c

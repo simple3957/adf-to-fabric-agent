@@ -787,8 +787,8 @@ def _package(api: ApiClient, pid: str) -> None:
 
 def _live_items(api: ApiClient, pid: str, dest: dict) -> None:
     """Notebooks, Spark job definitions and Environments as Fabric holds them now (2026-12-07). Nothing here is read from the project's own
-    records or waits for a click: the server asks Fabric (read-only), keeps the answer for two minutes and refreshes it in the background, and
-    this part of the page refreshes itself. Bound, validated, parameters and the latest run are all what Fabric said."""
+    records and needs no click: the server asks Fabric (read-only) in the background when it is required (the step is opened, or something
+    changed) and keeps the answer. Bound, validated, parameters and the latest run are all what Fabric said."""
     st.markdown("#### Notebooks, Spark jobs and Environments: what is in Fabric now")
     current = str(dest.get("workspace_id") or "")
     names = {current: "the chosen workspace"} if current else {}
@@ -806,13 +806,7 @@ def _live_items(api: ApiClient, pid: str, dest: dict) -> None:
     ws = st.selectbox("Workspace to look at", ids, index=ids.index(current) if current in ids else 0, format_func=lambda i: names[i],
                       key=f"live-ws-{pid}", help="Any workspace you may use; it does not change the workspace chosen for Deploy.")
 
-    @st.fragment(run_every=5)
-    def view() -> None:
-        try:
-            got = api.workloads_live(pid, ws)
-        except ApiError as err:
-            st.warning(err.message)
-            return
+    def render(got: dict) -> None:
         items = got.get("items") or []
         read_at = got.get("read_at")
         st.caption(("Reading Fabric again… " if got.get("state") == "reading" else "") + (f"Last read from Fabric: {_when(read_at)} (UTC)." if read_at
@@ -867,7 +861,28 @@ def _live_items(api: ApiClient, pid: str, dest: dict) -> None:
             st.dataframe([{"Item": r["name"], "Approved": appr(r), "In Fabric": "yes" if r["in_fabric"] else "no", "State": check(r),
                            "Attached to": ", ".join(r["used_by"]) or "-", "Next": r["next"]} for r in envs], hide_index=True)
 
-    view()
+    # Fabric is read when it is required, never on a timer: when this step is opened and after anything changed (a deploy, convert, validation
+    # or run finished, a change was made: api.version goes up). The server reads in the background; only while that read is under way does this
+    # part poll the server's kept answer (no Fabric call) every few seconds, and it stops by itself once the read is ready.
+    seen = f"live-seen-{pid}-{ws}"
+    try:
+        got = api.workloads_live(pid, ws, refresh=st.session_state.get(seen) != api.version)
+    except ApiError as err:
+        st.warning(err.message)
+        return
+    st.session_state[seen] = api.version
+    if got.get("state") != "reading":
+        render(got)
+        return
+
+    @st.fragment(run_every=3)
+    def waiting() -> None:
+        now = api.workloads_live(pid, ws)
+        if now.get("state") != "reading":
+            st.rerun()  # the read finished: draw the page again without the timer
+        render(now)
+
+    waiting()
 
 
 def _notebooks(api: ApiClient, pid: str) -> None:

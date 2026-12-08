@@ -127,10 +127,13 @@ does not change the workspace chosen for Deploy). For each generated notebook, S
 
 A **next step** names what to do for each item. The page shows two tables, **bound** and **not bound**, and an Environments table.
 
-Reading all items takes about a minute (Fabric's definition calls are slow), so the server keeps the answer for two minutes and refreshes it
-in the background: a call returns the last read with its time and `state: "reading"` while a newer one runs. The panel refreshes itself
-every few seconds. The last read is kept in `validation/live-items.json` (no ids, paths or secrets), so after a restart or a deploy the page
-still shows what was completed and when. Nothing is written to Fabric and no run is started; starting one stays on the Report step.
+Fabric is read **when it is required, never on a timer**: when the step is opened, and again after anything changed (a deploy, convert,
+validation or run finished, or a change was made). Reading all items takes about a minute (Fabric's definition calls are slow), so the server
+reads in the background and returns the last answer with its time and `state: "reading"` until the new one is ready. Only while a read is under
+way does the page ask the server for it every few seconds (the server's kept answer: no Fabric call), and it stops by itself when the read is
+ready. A call without `refresh=true` never reads Fabric. The last read is kept in `validation/live-items.json` (no ids, paths or secrets), so
+after a restart or a deploy the page still shows what was completed and when. Nothing is written to Fabric and no run is started; starting one
+stays on the Report step.
 Checked live on 2026-12-07 against `adf-fabric-test1` (10 of 10 bound, the one hand-changed Spark job definition shown as changed) and `tra`
 (10 of 10 bound).
 

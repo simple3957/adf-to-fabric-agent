@@ -226,8 +226,8 @@ class ApiClient:
         return self._post(f"/projects/{pid}/output-checks", {"pipeline": pipeline, "name": name, "source": source, "target": target,
                                                              "format": fmt}, idempotency_key=idempotency_key)
 
-    def workloads_live(self, pid: str, workspace_id: Optional[str] = None) -> dict:
-        return self._get(f"/projects/{pid}/workloads/live", workspace_id=workspace_id)
+    def workloads_live(self, pid: str, workspace_id: Optional[str] = None, refresh: bool = False) -> dict:
+        return self._get(f"/projects/{pid}/workloads/live", workspace_id=workspace_id, refresh="true" if refresh else None)
 
     def workload_approvals(self, pid: str) -> dict:
         return self._get(f"/projects/{pid}/workloads/approvals")
